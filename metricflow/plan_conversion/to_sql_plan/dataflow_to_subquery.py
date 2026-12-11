@@ -13,6 +13,7 @@ from metricflow_semantics.dag.sequential_id import SequentialIdGenerator
 from metricflow_semantics.errors.error_classes import MetricFlowInternalError, SemanticManifestConfigurationError
 from metricflow_semantics.filters.time_constraint import TimeRangeConstraint
 from metricflow_semantics.instances import (
+    DimensionInstance,  # FORK: @see `visit_top_bucket_node`
     GroupByMetricInstance,
     InstanceSet,
     InstanceSetTransform,
@@ -35,6 +36,7 @@ from metricflow_semantics.specs.metadata_spec import MetadataSpec
 from metricflow_semantics.specs.metric_spec import MetricSpec
 from metricflow_semantics.specs.simple_metric_input_spec import SimpleMetricInputSpec  # FORK: the filter merge
 from metricflow_semantics.specs.spec_set import InstanceSpecSet
+from metricflow_semantics.specs.top_bucket_spec import TOP_N_OTHER_ELEMENT_NAME  # FORK: @see the combine's join
 from metricflow_semantics.specs.where_filter.where_filter_spec import WhereFilterSpec
 from metricflow_semantics.sql.sql_bind_parameters import SqlBindParameterSet
 from metricflow_semantics.sql.sql_exprs import (
@@ -56,6 +58,7 @@ from metricflow_semantics.sql.sql_exprs import (
     SqlFunctionExpression,
     SqlGenerateUuidExpression,
     SqlIntegerExpression,
+    SqlIsNullExpression,  # FORK: @see `visit_top_bucket_node`
     SqlLogicalExpression,
     SqlLogicalOperator,
     SqlNullExpression,
@@ -97,6 +100,7 @@ from metricflow.dataflow.nodes.order_by_limit import OrderByLimitNode
 from metricflow.dataflow.nodes.read_sql_source import ReadSqlSourceNode
 from metricflow.dataflow.nodes.semi_additive_join import SemiAdditiveJoinNode
 from metricflow.dataflow.nodes.where_filter import WhereFilterNode
+from metricflow.dataflow.nodes.top_bucket import TopBucketNode  # FORK: @see `visit_top_bucket_node`
 from metricflow.dataflow.nodes.window_reaggregation_node import WindowReaggregationNode
 from metricflow.dataflow.nodes.write_to_data_table import WriteToResultDataTableNode
 from metricflow.dataflow.nodes.write_to_table import WriteToResultTableNode
@@ -974,8 +978,10 @@ class DataflowNodeToSqlSubqueryVisitor(DataflowPlanNodeVisitor[SqlDataSet]):
                         )
                     ),
                     desc=order_by_spec.descending,
-                    # FORK: the order-by spec says whether the item is a metric; the SQL text never has to.
-                    is_metric=isinstance(order_by_spec.instance_spec, MetricSpec),
+                    # FORK: the order-by spec says whether the item is a metric; the SQL text never has to. A top N's
+                    # ranking orders by its metric emitted as a group-by metric (`TopBucketSpec.rank_spec`), a metric's
+                    # value all the same, so a member with none ranks last.
+                    is_metric=isinstance(order_by_spec.instance_spec, (MetricSpec, GroupByMetricSpec)),
                 )
             )
 
@@ -1286,6 +1292,15 @@ class DataflowNodeToSqlSubqueryVisitor(DataflowPlanNodeVisitor[SqlDataSet]):
             self._column_association_resolver.resolve_spec(spec) for spec in linkable_spec_set.all_specs
         )
         column_names = tuple(association.column_name for association in column_associations)
+        # FORK: a top N's level is joined NULL-safe where its flag is a key: Other's key is NULL on every side, and the
+        # flag tells it from a member whose own key is NULL (@see `TopBucketNode`).
+        null_safe_column_names = frozenset(
+            self._column_association_resolver.resolve_spec(
+                EntitySpec(element_name=spec.entity_links[0].element_name, entity_links=())
+            ).column_name
+            for spec in linkable_spec_set.dimension_specs
+            if spec.element_name == TOP_N_OTHER_ELEMENT_NAME and len(spec.entity_links) == 1
+        )
         aliases_seen = [from_data_set.alias]
         for join_data_set in join_data_sets:
             joins_descriptions.append(
@@ -1295,6 +1310,7 @@ class DataflowNodeToSqlSubqueryVisitor(DataflowPlanNodeVisitor[SqlDataSet]):
                     join_type=join_type,
                     column_names=column_names,
                     table_aliases_for_coalesce=aliases_seen,
+                    null_safe_column_names=null_safe_column_names,
                 )
             )
             aliases_seen.append(join_data_set.alias)
@@ -1920,6 +1936,65 @@ class DataflowNodeToSqlSubqueryVisitor(DataflowPlanNodeVisitor[SqlDataSet]):
                 select_columns=tuple(select_columns),
                 from_source=parent_data_set.checked_sql_select_node,
                 from_source_alias=parent_table_alias,
+            ),
+        )
+
+    def visit_top_bucket_node(self, node: TopBucketNode) -> SqlDataSet:
+        """FORK: a top N's bucket (@see `TopBucketNode`).
+
+        Every column of the parent passes through but A's, which is `CASE WHEN <rank> IS NULL THEN NULL ELSE <A> END`
+        under A's own column name, and the flag is added as `<rank> IS NULL`. (`CASE WHEN <rank> IS NOT NULL THEN <A>
+        END`, written with the expressions MetricFlow has, which spell no `NOT`.)
+        """
+        input_data_set: SqlDataSet = self.get_output_data_set(node.parent_node)
+        input_alias = self._next_unique_table_alias()
+        resolver = self._column_association_resolver
+        input_instance_set = input_data_set.instance_set.transform(ChangeAssociatedColumns(resolver))
+        entity_instances = [i for i in input_instance_set.entity_instances if i.spec == node.entity_spec]
+        if len(entity_instances) != 1:
+            raise RuntimeError(f"A top N's bucket found no single {node.entity_spec} in its parent's columns.")
+        rank_columns = [
+            i.associated_column.column_name
+            for i in input_data_set.instance_set.group_by_metric_instances
+            if i.spec == node.rank_spec
+        ]
+        if len(rank_columns) != 1:
+            raise RuntimeError(f"A top N's bucket found no single {node.rank_spec} in its parent's columns.")
+        rank_is_null = SqlIsNullExpression.create(
+            SqlColumnReferenceExpression.create(SqlColumnReference(input_alias, rank_columns[0]))
+        )
+        entity_column = resolver.resolve_spec(node.entity_spec).column_name
+        flag_column = resolver.resolve_spec(node.other_flag_spec).column_name
+        select_columns: List[SqlSelectColumn] = []
+        input_columns = input_instance_set.transform(
+            CreateSelectColumnsForInstances(input_alias, resolver)
+        ).get_columns()
+        for column in input_columns:
+            if column.column_alias != entity_column:
+                select_columns.append(column)
+                continue
+            select_columns.append(
+                SqlSelectColumn(
+                    expr=SqlCaseExpression.create(
+                        when_to_then_exprs={rank_is_null: SqlNullExpression.create()},
+                        else_expr=SqlColumnReferenceExpression.create(SqlColumnReference(input_alias, entity_column)),
+                    ),
+                    column_alias=entity_column,
+                )
+            )
+        select_columns.append(SqlSelectColumn(expr=rank_is_null, column_alias=flag_column))
+        flag_instance = DimensionInstance(
+            associated_columns=(resolver.resolve_spec(node.other_flag_spec),),
+            spec=node.other_flag_spec,
+            defined_from=entity_instances[0].defined_from,
+        )
+        return SqlDataSet(
+            instance_set=InstanceSet.merge([input_instance_set, group_instances_by_type((flag_instance,))]),
+            sql_select_node=SqlSelectStatementNode.create(
+                description=node.description,
+                select_columns=tuple(select_columns),
+                from_source=input_data_set.checked_sql_select_node,
+                from_source_alias=input_alias,
             ),
         )
 

@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 from collections import defaultdict
@@ -17,6 +18,7 @@ from metricflow_semantics.specs.linkable_spec_set import LinkableSpecSet
 from metricflow_semantics.specs.metric_spec import MetricSpec
 from metricflow_semantics.specs.order_by_spec import OrderBySpec
 from metricflow_semantics.specs.time_dimension_spec import TimeDimensionSpec
+from metricflow_semantics.specs.top_bucket_spec import TopBucketSpec  # FORK: @see `MetricFlowQuerySpec.top_bucket`
 from metricflow_semantics.toolkit.dataclass_helpers import fast_frozen_dataclass
 from metricflow_semantics.toolkit.mf_logging.lazy_formattable import LazyFormat
 
@@ -68,6 +70,8 @@ class MetricFlowQuerySpec(SerializableDataclass):
     filter_spec_resolution_lookup: FilterSpecResolutionLookUp = FilterSpecResolutionLookUp.empty_instance()
     min_max_only: bool = False
     apply_group_by: bool = True
+    # FORK: the request's top N, which buckets level A's members into the top N and Other (@see `TopBucketSpec`).
+    top_bucket: Optional[TopBucketSpec] = None
 
     # Use the following to track the order in which specs were provided in the query input.
     input_spec_order: InputSpecOrder = field(
@@ -99,4 +103,5 @@ class MetricFlowQuerySpec(SerializableDataclass):
             min_max_only=self.min_max_only,
             apply_group_by=self.apply_group_by,
             input_spec_order=self.input_spec_order,
+            top_bucket=self.top_bucket,  # FORK: @see `top_bucket`
         )

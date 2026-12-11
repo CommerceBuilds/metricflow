@@ -1,7 +1,8 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from typing import FrozenSet, List, Optional, Sequence, Tuple  # FORK: `FrozenSet`, the combine's NULL-safe columns
 
 from metricflow_semantics.errors.custom_grain_not_supported import error_if_not_standard_grain
 from metricflow_semantics.specs.time_window import TimeWindow
@@ -167,6 +168,8 @@ class SqlPlanJoinBuilder:
                     ColumnEqualityDescription(
                         left_column_alias=left_data_set_entity_cols[idx],
                         right_column_alias=right_data_set_entity_cols[idx],
+                        # FORK: @see `JoinDescription.treat_nulls_as_equal`
+                        treat_nulls_as_equal=join_description.treat_nulls_as_equal,
                     )
                 )
 
@@ -315,8 +318,12 @@ class SqlPlanJoinBuilder:
         join_type: SqlJoinType,
         column_names: Sequence[str],
         table_aliases_for_coalesce: Sequence[str],
+        null_safe_column_names: FrozenSet[str] = frozenset(),
     ) -> SqlJoinDescription:
         """Creates the sql join description for combining two separate output datasets.
+
+        FORK: in a FULL OUTER join, a column in `null_safe_column_names` matches when both sides are NULL, as well as
+        when equal: a top N's level, whose Other row's key is NULL on every side (@see `TopBucketNode`).
 
         These might be combined in service of producing complete output for end user consumption, in which
         case the join type will be FULL OUTER in order to ensure all rows are included. In this case, the
@@ -333,7 +340,10 @@ class SqlPlanJoinBuilder:
             ), "Attempting to do a FULL OUTER JOIN to combine metrics, but no columns were provided for join keys!"
             equality_exprs = [
                 SqlPlanJoinBuilder._make_equality_expression_for_full_outer_join(
-                    table_aliases_for_coalesce, join_data_set.alias, colname
+                    table_aliases_for_coalesce,
+                    join_data_set.alias,
+                    colname,
+                    null_safe=colname in null_safe_column_names,  # FORK: @see the docstring
                 )
                 for colname in column_names
             ]
@@ -363,7 +373,7 @@ class SqlPlanJoinBuilder:
 
     @staticmethod
     def _make_equality_expression_for_full_outer_join(
-        table_aliases_in_coalesce: Sequence[str], right_table_alias: str, column_alias: str
+        table_aliases_in_coalesce: Sequence[str], right_table_alias: str, column_alias: str, null_safe: bool = False
     ) -> SqlExpressionNode:
         """Creates an expression that can go in the ON condition when coalescing join keys with a FULL OUTER JOIN.
 
@@ -394,15 +404,31 @@ class SqlPlanJoinBuilder:
         output with COALESCE: [('a', 10, 100, 1000), ('c', NULL, 200, 2000)]
 
         The latter scenario consolidates the rows keyed by 'c' into a single entry.
+
+        FORK: `null_safe` also matches two NULLs: `(<left> = <right>) OR ((<left> IS NULL) AND (<right> IS NULL))`.
         """
-        return SqlComparisonExpression.create(
-            left_expr=make_coalesced_expr(table_aliases_in_coalesce, column_alias),
+        left_expr = make_coalesced_expr(table_aliases_in_coalesce, column_alias)
+        right_expr = SqlColumnReferenceExpression.create(
+            col_ref=SqlColumnReference(
+                table_alias=right_table_alias,
+                column_name=column_alias,
+            )
+        )
+        equality = SqlComparisonExpression.create(
+            left_expr=left_expr,
             comparison=SqlComparison.EQUALS,
-            right_expr=SqlColumnReferenceExpression.create(
-                col_ref=SqlColumnReference(
-                    table_alias=right_table_alias,
-                    column_name=column_alias,
-                )
+            right_expr=right_expr,
+        )
+        if not null_safe:
+            return equality
+        return SqlLogicalExpression.create(
+            operator=SqlLogicalOperator.OR,
+            args=(
+                equality,
+                SqlLogicalExpression.create(
+                    operator=SqlLogicalOperator.AND,
+                    args=(SqlIsNullExpression.create(left_expr), SqlIsNullExpression.create(right_expr)),
+                ),
             ),
         )
 

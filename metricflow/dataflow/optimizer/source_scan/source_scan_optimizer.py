@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import logging
@@ -34,6 +35,7 @@ from metricflow.dataflow.nodes.order_by_limit import OrderByLimitNode
 from metricflow.dataflow.nodes.read_sql_source import ReadSqlSourceNode
 from metricflow.dataflow.nodes.semi_additive_join import SemiAdditiveJoinNode
 from metricflow.dataflow.nodes.where_filter import WhereFilterNode
+from metricflow.dataflow.nodes.top_bucket import TopBucketNode  # FORK: a top N's bucket
 from metricflow.dataflow.nodes.window_reaggregation_node import WindowReaggregationNode
 from metricflow.dataflow.nodes.write_to_data_table import WriteToResultDataTableNode
 from metricflow.dataflow.nodes.write_to_table import WriteToResultTableNode
@@ -353,6 +355,11 @@ class SourceScanOptimizer(
     def visit_add_generated_uuid_column_node(  # noqa: D102
         self, node: AddGeneratedUuidColumnNode
     ) -> OptimizeBranchResult:  # noqa: D102
+        self._log_visit_node_type(node)
+        return self._default_base_output_handler(node)
+
+    def visit_top_bucket_node(self, node: TopBucketNode) -> OptimizeBranchResult:  # noqa: D102
+        # FORK: a top N's bucket is a node like any other under a branch: its parents are optimized.
         self._log_visit_node_type(node)
         return self._default_base_output_handler(node)
 

@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import datetime
@@ -35,6 +36,7 @@ from metricflow_semantics.specs.dunder_column_association_resolver import Dunder
 from metricflow_semantics.specs.query_param_implementations import SavedQueryParameter
 from metricflow_semantics.specs.query_spec import MetricFlowQuerySpec
 from metricflow_semantics.specs.spec_set import InstanceSpecSet
+from metricflow_semantics.specs.top_bucket_spec import TopBucketParameter  # FORK: @see `MetricFlowQueryRequest.top`
 from metricflow_semantics.sql.sql_table import SqlTable
 from metricflow_semantics.time.granularity import ExpandedTimeGranularity
 from metricflow_semantics.time.time_source import TimeSource
@@ -159,6 +161,8 @@ class MetricFlowQueryRequest:
     sql_optimization_level: The level of optimization for the generated SQL.
     query_type: Type of MetricFlow query.
     output_column_order_mode: The ordering mode to use for columns in the output SQL.
+    top: FORK: the request's top N: level A's members ranked by a metric, every other member's rows read as one Other
+        row (@see `TopBucketParameter`). None reads every member.
     """
 
     request_id: MetricFlowRequestId
@@ -179,6 +183,7 @@ class MetricFlowQueryRequest:
     dataflow_plan_optimizations: frozenset[DataflowPlanOptimization]
     query_type: MetricFlowQueryType
     output_column_order_mode: OutputColumnOrderMode
+    top: Optional[TopBucketParameter] = None  # FORK: @see the docstring
 
     @staticmethod
     def create(  # noqa: D102
@@ -200,6 +205,7 @@ class MetricFlowQueryRequest:
         min_max_only: bool = False,
         apply_group_by: bool = True,
         output_column_order_mode: Optional[OutputColumnOrderMode] = None,
+        top: Optional[TopBucketParameter] = None,  # FORK: @see the class docstring
     ) -> MetricFlowQueryRequest:
         return MetricFlowQueryRequest(
             request_id=MetricFlowRequestId(mf_rid=f"{mf_random_id()}") if request_id is None else request_id,
@@ -226,6 +232,7 @@ class MetricFlowQueryRequest:
             output_column_order_mode=output_column_order_mode
             if output_column_order_mode is not None
             else OutputColumnOrderMode.LEGACY_TYPE_GROUPED,
+            top=top,
         )
 
     def with_request_id(self, request_id: MetricFlowRequestId) -> MetricFlowQueryRequest:  # noqa: D102
@@ -248,6 +255,7 @@ class MetricFlowQueryRequest:
             dataflow_plan_optimizations=self.dataflow_plan_optimizations,
             query_type=self.query_type,
             output_column_order_mode=self.output_column_order_mode,
+            top=self.top,  # FORK: @see the class docstring
         )
 
 
@@ -599,6 +607,7 @@ class MetricFlowEngine(AbstractMetricFlowEngine):
                 order_by=mf_query_request.order_by,
                 min_max_only=mf_query_request.min_max_only,
                 apply_group_by=mf_query_request.apply_group_by,
+                top=mf_query_request.top,  # FORK: @see `MetricFlowQueryRequest.top`
             ).query_spec
         logger.debug(LazyFormat("Parsed query", query_spec=query_spec))
 

@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import itertools
@@ -34,6 +35,7 @@ from metricflow.dataflow.nodes.order_by_limit import OrderByLimitNode
 from metricflow.dataflow.nodes.read_sql_source import ReadSqlSourceNode
 from metricflow.dataflow.nodes.semi_additive_join import SemiAdditiveJoinNode
 from metricflow.dataflow.nodes.where_filter import WhereFilterNode
+from metricflow.dataflow.nodes.top_bucket import TopBucketNode  # FORK: a top N's bucket
 from metricflow.dataflow.nodes.window_reaggregation_node import WindowReaggregationNode
 from metricflow.dataflow.nodes.write_to_data_table import WriteToResultDataTableNode
 from metricflow.dataflow.nodes.write_to_table import WriteToResultTableNode
@@ -420,7 +422,15 @@ class ComputeMetricsBranchCombiner(DataflowPlanNodeVisitor[ComputeMetricsBranchC
     @override
     def visit_order_by_limit_node(self, node: OrderByLimitNode) -> ComputeMetricsBranchCombinerResult:
         self._log_visit_node_type(node)
-        return self._handle_unsupported_node(node)
+        # FORK: a top N's ranking is an order-by-limit mid-plan, joined by every branch of the request. Two branches
+        # combine through it as through any node: when it is one node, or two functionally identical ones over combined
+        # parents. Upstream refused every order-by-limit, which kept every bucketed branch its own read.
+        return self._default_handler(node)
+
+    @override
+    def visit_top_bucket_node(self, node: TopBucketNode) -> ComputeMetricsBranchCombinerResult:
+        self._log_visit_node_type(node)
+        return self._default_handler(node)  # FORK: @see `visit_order_by_limit_node`
 
     @override
     def visit_where_constraint_node(self, node: WhereFilterNode) -> ComputeMetricsBranchCombinerResult:

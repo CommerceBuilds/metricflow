@@ -1,0 +1,56 @@
+---
+metric:
+  name: sales
+  description: "FORK: a sum."
+  type: SIMPLE
+  type_params:
+    measure: line_amount
+---
+metric:
+  name: units
+  description: "FORK: a second sum on the same fact, so the two merge into one read."
+  type: SIMPLE
+  type_params:
+    measure: line_units
+---
+metric:
+  name: customers
+  description: "FORK: a distinct count."
+  type: SIMPLE
+  type_params:
+    measure: line_customers
+---
+metric:
+  name: sales_ly
+  description: "FORK: the last-year twin of `sales`: the same column, counted on the day it is last year's figure for."
+  type: SIMPLE
+  type_params:
+    measure: line_amount_ly
+---
+metric:
+  name: average_price
+  description: "FORK: a ratio of two sums."
+  type: ratio
+  type_params:
+    numerator:
+      name: sales
+    denominator:
+      name: units
+---
+metric:
+  name: web_sales
+  description: "FORK: a sum under a metric filter, so the filter merge folds it with `store_sales`."
+  type: SIMPLE
+  type_params:
+    measure: line_amount
+  filter: |
+    {{ Dimension('line__channel') }} = 'web'
+---
+metric:
+  name: store_sales
+  description: "FORK: a sum under another metric filter."
+  type: SIMPLE
+  type_params:
+    measure: line_amount
+  filter: |
+    {{ Dimension('line__channel') }} = 'store'

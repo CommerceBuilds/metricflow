@@ -1,0 +1,63 @@
+---
+semantic_model:
+  name: sales_lines
+  description: |
+    FORK: the top-N tests' fact. One row per sales line; `vendor_id` may be NULL (a line that names no vendor), and
+    `customer_id` may be NULL. `ly_for_ds` is the day the row is last year's figure for.
+  node_relation:
+    schema_name: $source_schema
+    alias: fork_tb_sales_lines
+  defaults:
+    agg_time_dimension: ds
+  measures:
+    - name: line_amount
+      agg: sum
+      expr: amount
+    - name: line_units
+      agg: sum
+      expr: units
+    - name: line_customers
+      agg: count_distinct
+      expr: customer_id
+    - name: line_amount_ly
+      agg: sum
+      expr: amount
+      agg_time_dimension: ly_for_ds
+  dimensions:
+    - name: ds
+      type: time
+      type_params:
+        time_granularity: day
+    - name: ly_for_ds
+      type: time
+      type_params:
+        time_granularity: day
+    - name: channel
+      type: categorical
+  entities:
+    - name: line
+      type: primary
+      expr: line_id
+    - name: vendor
+      type: foreign
+      expr: vendor_id
+    - name: location
+      type: foreign
+      expr: location_id
+    - name: customer
+      type: foreign
+      expr: customer_id
+---
+semantic_model:
+  name: vendors
+  description: "FORK: the vendor dimension the sales lines join to."
+  node_relation:
+    schema_name: $source_schema
+    alias: fork_tb_vendors
+  dimensions:
+    - name: vendor_name
+      type: categorical
+  entities:
+    - name: vendor
+      type: primary
+      expr: vendor_id

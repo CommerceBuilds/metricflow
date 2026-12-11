@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 from abc import ABC, ABCMeta, abstractmethod
@@ -63,6 +64,8 @@ class StaticIdPrefix(IdPrefix, Enum, metaclass=EnumMetaClassHelper):
     DATAFLOW_NODE_ALIAS_SPECS_ID_PREFIX = "as"
     DATAFLOW_NODE_OFFSET_BY_CUSTOM_GRANULARITY_ID_PREFIX = "obcg"
     DATAFLOW_NODE_OFFSET_CUSTOM_GRANULARITY_ID_PREFIX = "ocg"
+    # FORK: a top N's bucket (`TopBucketNode`).
+    DATAFLOW_NODE_TOP_BUCKET_ID_PREFIX = "tb"
 
     SQL_EXPR_COLUMN_REFERENCE_ID_PREFIX = "cr"
     SQL_EXPR_COMPARISON_ID_PREFIX = "cmp"

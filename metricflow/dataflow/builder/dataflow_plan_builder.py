@@ -34,6 +34,7 @@ from metricflow_semantics.query.group_by_item.filter_spec_resolution.filter_spec
 from metricflow_semantics.specs.column_assoc import ColumnAssociationResolver
 from metricflow_semantics.specs.constant_property_spec import ConstantPropertySpec
 from metricflow_semantics.specs.entity_spec import EntitySpec
+from metricflow_semantics.specs.group_by_metric_spec import GroupByMetricSpec  # FORK: @see `_build_top_bucket`
 from metricflow_semantics.specs.instance_spec import InstanceSpec, LinkableInstanceSpec
 from metricflow_semantics.specs.linkable_spec_set import LinkableSpecSet
 from metricflow_semantics.specs.metadata_spec import MetadataSpec
@@ -50,6 +51,7 @@ from metricflow_semantics.specs.simple_metric_input_spec import (
 from metricflow_semantics.specs.spec_set import InstanceSpecSet, group_specs_by_type
 from metricflow_semantics.specs.time_dimension_spec import TimeDimensionSpec
 from metricflow_semantics.specs.time_window import TimeWindow
+from metricflow_semantics.specs.top_bucket_spec import TopBucketSpec  # FORK: @see `_TopBucket`
 from metricflow_semantics.specs.where_filter.where_filter_spec import WhereFilterSpec
 from metricflow_semantics.specs.where_filter.where_filter_spec_factory import WhereFilterSpecFactory
 from metricflow_semantics.sql.sql_join_type import SqlJoinType
@@ -106,6 +108,7 @@ from metricflow.dataflow.nodes.offset_custom_granularity import OffsetCustomGran
 from metricflow.dataflow.nodes.order_by_limit import OrderByLimitNode
 from metricflow.dataflow.nodes.read_sql_source import ReadSqlSourceNode
 from metricflow.dataflow.nodes.semi_additive_join import SemiAdditiveJoinNode
+from metricflow.dataflow.nodes.top_bucket import TopBucketNode  # FORK: @see `_TopBucket`
 from metricflow.dataflow.nodes.where_filter import WhereFilterNode
 from metricflow.dataflow.nodes.window_reaggregation_node import WindowReaggregationNode
 from metricflow.dataflow.nodes.write_to_data_table import WriteToResultDataTableNode
@@ -175,6 +178,18 @@ class _SpanSource:
     validity_dims: Tuple[Dimension, ...]
 
 
+@dataclass(frozen=True)
+class _TopBucket:
+    """FORK: a request's top N while its plan is built: the spec, and the one ranking node every branch joins.
+
+    One node, so the source-scan optimizer combines the branches that join it (the same node on both sides of a
+    combine) and the ranking renders once: a CTE when more than one node reads it, else a subquery.
+    """
+
+    spec: TopBucketSpec
+    ranking_node: DataflowPlanNode
+
+
 class DataflowPlanBuilder:
     """Builds a dataflow plan to satisfy a given query."""
 
@@ -204,6 +219,9 @@ class DataflowPlanBuilder:
         # branches that read it (@see `_span_read_at_grain`). Emptied at the start of each `build_plan`, so no plan
         # reuses another's read nodes and their ids.
         self._span_reads: Dict[Tuple[str, str], ReadSqlSourceNode] = {}
+        # FORK: the request's top N while its plan is built (@see `_build_top_bucket`); None otherwise, and while the
+        # ranking itself is built, so the ranking is never bucketed.
+        self._top_bucket: Optional[_TopBucket] = None
 
     def build_plan(
         self,
@@ -219,11 +237,18 @@ class DataflowPlanBuilder:
             optimizations=frozenset(optimizations),
             output_group_by_metric_instances=False,
         )
-        metrics_output_node = self._build_query_output_node(
-            query_spec=query_spec,
-            option_set=option_set,
-            me_plan_override=me_plan_override,
+        # FORK: a top N's ranking is built first, then every branch of the request joins it (@see `_build_top_bucket`).
+        self._top_bucket = (
+            self._build_top_bucket(query_spec.top_bucket, option_set) if query_spec.top_bucket is not None else None
         )
+        try:
+            metrics_output_node = self._build_query_output_node(
+                query_spec=query_spec,
+                option_set=option_set,
+                me_plan_override=me_plan_override,
+            )
+        finally:
+            self._top_bucket = None
 
         if output_selection_specs is not None:
             metrics_output_node = SelectorNode.create(
@@ -423,6 +448,36 @@ class DataflowPlanBuilder:
             )
 
         return output_node
+
+    def _build_top_bucket(self, spec: TopBucketSpec, option_set: DataflowPlanOptionSet) -> _TopBucket:
+        """FORK: a top N's ranking: M grouped by A over the request's rows, its top N members.
+
+        It is built as a group-by metric's subquery is (`_find_source_node_recipe_non_cached`), so M is emitted as a
+        group-by metric, the one kind of column a join on A carries from the ranking to the joined rows
+        (`TopBucketSpec.rank_spec`). Ordered by M descending (a member with no value last) and A's key ascending, so a
+        tie at the Nth place ranks the same members on every render.
+        """
+        ranking_output_node = self._build_query_output_node(
+            query_spec=spec.ranking_query_spec,
+            option_set=DataflowPlanOptionSet(
+                optimizations=option_set.optimizations,
+                output_group_by_metric_instances=True,
+            ),
+        )
+        ranked_metric_spec = GroupByMetricSpec(
+            element_name=spec.metric_spec.element_name,
+            entity_links=(),
+            metric_subquery_entity_links=(spec.entity_reference,),
+        )
+        ranking_node = OrderByLimitNode.create(
+            order_by_specs=(
+                OrderBySpec(instance_spec=ranked_metric_spec, descending=True),
+                OrderBySpec(instance_spec=spec.entity_spec, descending=False),
+            ),
+            limit=spec.n,
+            parent_node=ranking_output_node,
+        )
+        return _TopBucket(spec=spec, ranking_node=ranking_node)
 
     def _narrow_colliding_sources(
         self,
@@ -2421,6 +2476,25 @@ class DataflowPlanBuilder:
         output_node = source_node
         non_additive_dimension_spec = spec_properties.non_additive_dimension_spec if spec_properties else None
 
+        # FORK: a branch that groups by a top N's level joins the ranking, LEFT OUTER on the level's entity, beside its
+        # other joins, and buckets the level after its filters (@see `TopBucketNode`). Every branch of the request
+        # does, a last-year twin's included, so each reads the same ranking.
+        top_bucket = self._top_bucket
+        if top_bucket is not None and top_bucket.spec.entity_spec not in specs_to_keep_for_aggregation.entity_specs:
+            top_bucket = None
+        if top_bucket is not None:
+            join_targets = tuple(join_targets) + (
+                JoinDescription(
+                    join_node=top_bucket.ranking_node,
+                    join_on_entity=top_bucket.spec.entity_reference,
+                    join_type=SqlJoinType.LEFT_OUTER,
+                    join_on_partition_dimensions=(),
+                    join_on_partition_time_dimensions=(),
+                    # A member whose key is NULL ranks as any member does, and meets its own ranking row.
+                    treat_nulls_as_equal=True,
+                ),
+            )
+
         if join_targets:
             output_node = JoinOnEntitiesNode.create(left_node=output_node, join_targets=join_targets)
 
@@ -2439,6 +2513,10 @@ class DataflowPlanBuilder:
             spec_properties=spec_properties,
             non_additive_dimension_spec=non_additive_dimension_spec,
         )
+        if top_bucket is not None:  # FORK: the bucket reads the joined ranking's M.
+            specs_to_keep_before_constraints = specs_to_keep_before_constraints.merge(
+                InstanceSpecSet.create_from_specs((top_bucket.spec.rank_spec,))
+            )
         output_node = SelectorNode.create(parent_node=output_node, include_specs=specs_to_keep_before_constraints)
 
         if len(where_filter_specs) > 0:
@@ -2459,6 +2537,19 @@ class DataflowPlanBuilder:
                 spec_properties=spec_properties,
                 queried_linkable_specs=queried_linkable_specs_for_semi_additive_join,
                 parent_node=output_node,
+            )
+
+        if top_bucket is not None:
+            # FORK: the bucket, after the filters, so a filter on the level sees each row's own key; its flag is a
+            # group-by item from here on, to the request's output.
+            output_node = TopBucketNode.create(
+                parent_node=output_node,
+                entity_spec=top_bucket.spec.entity_spec,
+                rank_spec=top_bucket.spec.rank_spec,
+                other_flag_spec=top_bucket.spec.other_flag_spec,
+            )
+            specs_to_keep_for_aggregation = specs_to_keep_for_aggregation.merge(
+                InstanceSpecSet.create_from_specs((top_bucket.spec.other_flag_spec,))
             )
 
         output_node = SelectorNode.create(

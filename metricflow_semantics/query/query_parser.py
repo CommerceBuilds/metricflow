@@ -1,5 +1,7 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
+import dataclasses  # FORK: @see `parse_and_validate_query`'s `top`
 import datetime
 import logging
 from dataclasses import dataclass
@@ -49,6 +51,10 @@ from metricflow_semantics.specs.query_param_implementations import DimensionOrEn
 from metricflow_semantics.specs.query_spec import MetricFlowQuerySpec
 from metricflow_semantics.specs.spec_set import group_specs_by_type
 from metricflow_semantics.specs.time_dimension_spec import TimeDimensionSpec
+from metricflow_semantics.specs.top_bucket_spec import (  # FORK: @see `_parse_top_bucket`
+    TopBucketParameter,
+    TopBucketSpec,
+)
 from metricflow_semantics.time.dateutil_adjuster import DateutilTimePeriodAdjuster
 from metricflow_semantics.toolkit.assert_one_arg import assert_at_most_one_arg_set
 from metricflow_semantics.toolkit.mf_logging.lazy_formattable import LazyFormat
@@ -401,11 +407,44 @@ class MetricFlowQueryParser:
         order_by: Optional[Sequence[OrderByQueryParameter]] = None,
         min_max_only: bool = False,
         apply_group_by: bool = True,
+        top: Optional[TopBucketParameter] = None,
     ) -> ParseQueryResult:
         """Parse the query into spec objects, validating them in the process.
 
         e.g. make sure that the given metric is a valid metric name.
+
+        FORK: `top` is the request's top N (@see `TopBucketParameter`). The request is parsed as it is without one,
+        then its ranking is parsed as a query of its own (@see `_parse_top_bucket`).
         """
+        if top is not None:
+            parse_result = self.parse_and_validate_query(
+                metric_names=metric_names,
+                metrics=metrics,
+                group_by_names=group_by_names,
+                group_by=group_by,
+                limit=limit,
+                time_constraint_start=time_constraint_start,
+                time_constraint_end=time_constraint_end,
+                where_constraints=where_constraints,
+                where_constraint_strs=where_constraint_strs,
+                order_by_names=order_by_names,
+                order_by=order_by,
+                min_max_only=min_max_only,
+                apply_group_by=apply_group_by,
+            )
+            return ParseQueryResult(
+                query_spec=dataclasses.replace(
+                    parse_result.query_spec,
+                    top_bucket=self._parse_top_bucket(
+                        query_spec=parse_result.query_spec,
+                        top=top,
+                        time_constraint_start=time_constraint_start,
+                        time_constraint_end=time_constraint_end,
+                        where_constraint_strs=where_constraint_strs,
+                    ),
+                ),
+                queried_semantic_models=parse_result.queried_semantic_models,
+            )
         if min_max_only and (metric_names or metrics):
             raise InvalidQueryException("Cannot use min_max_only param for queries with metrics.")
         assert_at_most_one_arg_set(metric_names=metric_names, metrics=metrics)
@@ -602,6 +641,44 @@ class MetricFlowQueryParser:
         return ParseQueryResult(
             query_spec=query_spec,
             queried_semantic_models=query_resolution.queried_semantic_models,
+        )
+
+    def _parse_top_bucket(
+        self,
+        query_spec: MetricFlowQuerySpec,
+        top: TopBucketParameter,
+        time_constraint_start: Optional[datetime.datetime],
+        time_constraint_end: Optional[datetime.datetime],
+        where_constraint_strs: Optional[Sequence[str]],
+    ) -> TopBucketSpec:
+        """FORK: the request's top N, its ranking parsed as a query of its own.
+
+        The ranking reads M grouped by A under the request's where-filters, its time constraint and the ranking's own
+        filters, so it ranks over the same rows the request reads. (A group-by metric's subquery is parsed without
+        either, `build_query_spec_for_group_by_metric_source_node`, and would rank over all time.) The where-filters are
+        the request's strings, re-parsed, so a bound value's placeholder is the same text in both reads.
+        """
+        if top.n < 1:
+            raise InvalidQueryException(f"A top N needs N of at least 1; got {top.n}.")
+        entity_specs = [spec for spec in query_spec.entity_specs if spec.element_name == top.entity]
+        if len(entity_specs) != 1 or entity_specs[0].entity_links:
+            raise InvalidQueryException(
+                f"A top N buckets a level the request groups by, as its own entity: {top.entity!r} is not one of the"
+                f" request's group-by entities {[spec.dunder_name for spec in query_spec.entity_specs]}."
+            )
+        ranking_query_spec = self.parse_and_validate_query(
+            metric_names=(top.metric,),
+            group_by_names=(top.entity,),
+            time_constraint_start=time_constraint_start,
+            time_constraint_end=time_constraint_end,
+            where_constraint_strs=tuple(where_constraint_strs or ()) + tuple(top.ranking_where) or None,
+        ).query_spec
+        return TopBucketSpec(
+            ranking_query_spec=ranking_query_spec,
+            metric_spec=ranking_query_spec.metric_specs[0],
+            entity_spec=entity_specs[0],
+            n=top.n,
+            emit_other=top.emit_other,
         )
 
     def build_query_spec_for_group_by_metric_source_node(

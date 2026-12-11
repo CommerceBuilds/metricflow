@@ -12,6 +12,7 @@ This optimizer runs after both. A branch it can fold has exactly this shape, wit
     ComputeMetricsNode                         (every consumer; it computes simple metrics only)
       AggregateSimpleMetricInputsNode          (no filter merge yet; SUM / MIN / MAX / AVERAGE / COUNT_DISTINCT)
         SelectorNode K                         (the branch's inputs and the group-by specs)
+          TopBucketNode B (optional)           (a top N's bucket, over the ranking `X` joins; no filter names its level)
           WhereFilterNode W (optional)         (the request's filters and the metric's own; none when neither has one)
             SelectorNode P
               JoinOnEntitiesNode X (optional)  (LEFT OUTER joins on an entity only)
@@ -30,6 +31,7 @@ The group becomes one read:
 
     M  AggregateSimpleMetricInputsNode(filter_merge=members)   AGG(CASE WHEN own_i THEN x END), SUM(CASE WHEN own_i
       |                                                         THEN 1 END) as member i's flag
+      TopBucketNode B (when the members have one)               every member's B is functionally the same
       WhereFilterNode(common + (own_1 OR own_2 OR ...))         no OR when some member has no own filter
         SelectorNode(union of every P)
           JoinOnEntitiesNode(union of every X's targets)        targets on one entity and node merged into one
@@ -79,6 +81,7 @@ from metricflow.dataflow.nodes.join_to_base import JoinDescription, JoinOnEntiti
 from metricflow.dataflow.nodes.join_to_custom_granularity import JoinToCustomGranularityNode
 from metricflow.dataflow.nodes.metric_time_transform import MetricTimeDimensionTransformNode
 from metricflow.dataflow.nodes.read_sql_source import ReadSqlSourceNode
+from metricflow.dataflow.nodes.top_bucket import TopBucketNode
 from metricflow.dataflow.nodes.where_filter import WhereFilterNode
 from metricflow.dataflow.optimizer.dataflow_plan_optimizer import DataflowPlanOptimizer
 from metricflow_semantic_interfaces.type_enums import AggregationType, MetricType
@@ -109,9 +112,11 @@ class _Branch:
         pre: SelectorNode,
         join: Optional[JoinOnEntitiesNode],
         source: DataflowPlanNode,
+        bucket: Optional[TopBucketNode] = None,
     ) -> None:
         self.aggregate = aggregate
         self.kept = kept
+        self.bucket = bucket  # A top N's bucket, or None.
         self.where = where
         self.pre = pre
         self.join = join
@@ -145,6 +150,13 @@ def _same_branch(left: DataflowPlanNode, right: DataflowPlanNode) -> bool:
             if left_target.join_type is not right_target.join_type:
                 return False
     return all(_same_branch(a, b) for a, b in zip(left.parent_nodes, right.parent_nodes))
+
+
+def _same_bucket(left: Optional[TopBucketNode], right: Optional[TopBucketNode]) -> bool:
+    """Whether two branches bucket alike: neither does, or both by the same top N."""
+    if left is None or right is None:
+        return left is right
+    return left.functionally_identical(right)
 
 
 def _adds_columns_only(join: JoinOnEntitiesNode) -> bool:
@@ -214,15 +226,21 @@ class FilterMergeOptimizer(DataflowPlanOptimizer):
             return None
         if len(kept.include_specs.simple_metric_input_specs) == 0:
             return None
+        # A top N's bucket sits over the filters (@see `TopBucketNode`).
+        above_where: DataflowPlanNode = kept.parent_node
+        bucket: Optional[TopBucketNode] = None
+        if isinstance(above_where, TopBucketNode):
+            bucket = above_where
+            above_where = bucket.parent_node
         # The WHERE is there only when the request or the metric has a filter; a branch with neither reads every row.
         where: Optional[WhereFilterNode] = None
-        if isinstance(kept.parent_node, WhereFilterNode):
-            where = kept.parent_node
+        if isinstance(above_where, WhereFilterNode):
+            where = above_where
             if where.always_apply:
                 return None
             pre = where.parent_node
         else:
-            pre = kept.parent_node
+            pre = above_where
         if not isinstance(pre, SelectorNode) or pre.distinct:
             return None
         below = pre.parent_node
@@ -246,7 +264,10 @@ class FilterMergeOptimizer(DataflowPlanOptimizer):
         for filter_spec in where.filter_specs if where is not None else ():
             if filter_spec.instance_spec_set.simple_metric_input_specs:
                 return None
-        return _Branch(aggregate=node, kept=kept, where=where, pre=pre, join=join, source=source)
+            # Nor, under a top N's bucket, the level it buckets: the aggregate reads the bucketed key.
+            if bucket is not None and bucket.entity_spec in filter_spec.instance_spec_set.entity_specs:
+                return None
+        return _Branch(aggregate=node, kept=kept, where=where, pre=pre, join=join, source=source, bucket=bucket)
 
     @staticmethod
     def _all_nodes(sink: DataflowPlanNode) -> List[DataflowPlanNode]:
@@ -355,6 +376,8 @@ class FilterMergeOptimizer(DataflowPlanOptimizer):
         rows: DataflowPlanNode = pre
         if filter_specs:
             rows = WhereFilterNode.create(parent_node=pre, filter_specs=filter_specs)
+        if branches[0].bucket is not None:  # The group's one bucket, over the merged rows (@see `optimize`).
+            rows = branches[0].bucket.with_new_parents([rows])
 
         group_by_specs = InstanceSpecSet.create_from_specs(branches[0].kept.include_specs.linkable_specs)
         members = tuple(
@@ -403,6 +426,7 @@ class FilterMergeOptimizer(DataflowPlanOptimizer):
                     group[0].group_by_specs == branch.group_by_specs
                     and _same_branch(group[0].source, branch.source)
                     and _binds_agree(group, branch)
+                    and _same_bucket(group[0].bucket, branch.bucket)
                 ):
                     group.append(branch)
                     break

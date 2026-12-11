@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import typing
@@ -28,6 +29,7 @@ if typing.TYPE_CHECKING:
     from metricflow.dataflow.nodes.order_by_limit import OrderByLimitNode
     from metricflow.dataflow.nodes.read_sql_source import ReadSqlSourceNode
     from metricflow.dataflow.nodes.semi_additive_join import SemiAdditiveJoinNode
+    from metricflow.dataflow.nodes.top_bucket import TopBucketNode  # FORK: @see `visit_top_bucket_node`
     from metricflow.dataflow.nodes.where_filter import WhereFilterNode
     from metricflow.dataflow.nodes.window_reaggregation_node import WindowReaggregationNode
     from metricflow.dataflow.nodes.write_to_data_table import WriteToResultDataTableNode
@@ -140,6 +142,11 @@ class DataflowPlanNodeVisitor(Generic[VisitorOutputT], ABC):
     def visit_offset_custom_granularity_node(self, node: OffsetCustomGranularityNode) -> VisitorOutputT:  # noqa: D102
         raise NotImplementedError
 
+    def visit_top_bucket_node(self, node: TopBucketNode) -> VisitorOutputT:
+        """FORK: a top N's bucket. Not abstract, so a visitor that never meets one (it is planned only for a request
+        with a top N) needs no method; one that does and has none raises."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not handle a top N's bucket ({node}).")
+
 
 class DataflowPlanNodeVisitorWithDefaultHandler(DataflowPlanNodeVisitor[VisitorOutputT], Generic[VisitorOutputT]):
     """Similar to `DataflowPlanNodeVisitor`, but with an abstract default handler that gets called for each node.
@@ -248,3 +255,7 @@ class DataflowPlanNodeVisitorWithDefaultHandler(DataflowPlanNodeVisitor[VisitorO
     @override
     def visit_offset_custom_granularity_node(self, node: OffsetCustomGranularityNode) -> VisitorOutputT:  # noqa: D102
         return self._default_handler(node)
+
+    @override
+    def visit_top_bucket_node(self, node: TopBucketNode) -> VisitorOutputT:  # noqa: D102
+        return self._default_handler(node)  # FORK: @see `DataflowPlanNodeVisitor.visit_top_bucket_node`

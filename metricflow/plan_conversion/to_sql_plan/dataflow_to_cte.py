@@ -36,6 +36,7 @@ from metricflow.dataflow.nodes.order_by_limit import OrderByLimitNode
 from metricflow.dataflow.nodes.read_sql_source import ReadSqlSourceNode
 from metricflow.dataflow.nodes.semi_additive_join import SemiAdditiveJoinNode
 from metricflow.dataflow.nodes.where_filter import WhereFilterNode
+from metricflow.dataflow.nodes.top_bucket import TopBucketNode  # FORK: a top N's bucket
 from metricflow.dataflow.nodes.window_reaggregation_node import WindowReaggregationNode
 from metricflow.dataflow.nodes.write_to_data_table import WriteToResultDataTableNode
 from metricflow.dataflow.nodes.write_to_table import WriteToResultTableNode
@@ -305,6 +306,13 @@ class DataflowNodeToSqlCteVisitor(DataflowNodeToSqlSubqueryVisitor):
     def visit_min_max_node(self, node: MinMaxNode) -> SqlDataSet:
         return self._default_handler(
             node=node, node_to_select_subquery_function=super().visit_min_max_node, use_column_orderer=False
+        )
+
+    @override
+    def visit_top_bucket_node(self, node: TopBucketNode) -> SqlDataSet:  # noqa: D102
+        # FORK: a top N's bucket is a CTE where any node is: when more than one node reads it.
+        return self._default_handler(
+            node=node, node_to_select_subquery_function=super().visit_top_bucket_node, use_column_orderer=False
         )
 
     @override

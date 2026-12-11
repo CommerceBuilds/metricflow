@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -38,6 +39,9 @@ class JoinDescription:
     join_on_partition_time_dimensions: Tuple[PartitionTimeDimensionJoinDescription, ...]
 
     validity_window: Optional[ValidityWindowJoinDescription] = None
+    # FORK: whether the entity's columns match when both are NULL, as well as when equal. A top N's ranking is joined
+    # so, so a member whose key is NULL (one that names none) meets its own ranking row (`TopBucketNode`).
+    treat_nulls_as_equal: bool = False
 
     def __post_init__(self) -> None:  # noqa: D105
         if self.join_on_entity is None and self.join_type != SqlJoinType.CROSS_JOIN:
@@ -98,6 +102,8 @@ class JoinOnEntitiesNode(DataflowPlanNode):
                 or self.join_targets[i].join_on_partition_time_dimensions
                 != other_node.join_targets[i].join_on_partition_time_dimensions
                 or self.join_targets[i].validity_window != other_node.join_targets[i].validity_window
+                # FORK: @see `JoinDescription.treat_nulls_as_equal`
+                or self.join_targets[i].treat_nulls_as_equal != other_node.join_targets[i].treat_nulls_as_equal
             ):
                 return False
         return True
@@ -118,6 +124,7 @@ class JoinOnEntitiesNode(DataflowPlanNode):
                     join_on_partition_time_dimensions=old_join_target.join_on_partition_time_dimensions,
                     validity_window=old_join_target.validity_window,
                     join_type=old_join_target.join_type,
+                    treat_nulls_as_equal=old_join_target.treat_nulls_as_equal,  # FORK: @see `JoinDescription`
                 )
                 for i, old_join_target in enumerate(self.join_targets)
             ],
