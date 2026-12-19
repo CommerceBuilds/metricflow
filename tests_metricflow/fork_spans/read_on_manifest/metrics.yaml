@@ -132,3 +132,13 @@ metric:
   type: SIMPLE
   type_params:
     measure: line_last_units
+---
+metric:
+  name: sales_per_stock
+  description: "FORK: a derived metric over `sales` and the span metric `stock`, both on their fact's `ds`."
+  type: DERIVED
+  type_params:
+    expr: sales / NULLIF(stock, 0)
+    metrics:
+      - name: sales
+      - name: stock

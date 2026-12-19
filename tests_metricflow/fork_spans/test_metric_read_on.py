@@ -823,3 +823,24 @@ def test_a_saved_query_refuses_read_on_entries(base_engine: MetricFlowEngine) ->
     with SequentialIdGenerator.id_number_space(0):
         with pytest.raises(InvalidQueryException, match="read-on entries can't be specified with a saved query"):
             base_engine.explain(request)
+
+
+@_OPTIMIZATIONS
+def test_an_entry_on_a_span_metrics_own_time_dimension_reads_it_as_it_is(
+    base_engine: MetricFlowEngine, optimizations: frozenset[DataflowPlanOptimization]
+) -> None:
+    """`sales_per_stock` over `sales` and the span metric `stock`, read on `ds`, their own: no refusal, the same SQL.
+
+    Read on its own aggregation time dimension, a span metric is read as it always is, so the span refusal never
+    applies to it.
+    """
+    entry = MetricReadOn.create("ds", scope="sales_per_stock")
+    metrics = (MetricParameter("sales_per_stock"),)
+    saved = convert_semantic_model.SPAN_RANGE_SQL
+    convert_semantic_model.SPAN_RANGE_SQL = _SPAN_RANGE_SQL
+    try:
+        sql = _sql(base_engine, metrics, _DAY, optimizations, [entry])
+        assert sql == _sql(base_engine, metrics, _DAY, optimizations)
+    finally:
+        convert_semantic_model.SPAN_RANGE_SQL = saved
+    assert "Read On" not in sql

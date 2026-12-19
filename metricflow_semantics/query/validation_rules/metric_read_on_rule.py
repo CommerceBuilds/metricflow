@@ -19,7 +19,8 @@ and then, by the walk over every read the request makes (`request_reads`), when:
   entries (a read inside a group-by metric is under no requested metric, so no entry reaches it);
 * a read it reaches, or any read below one, is a cumulative or conversion metric, or an input read at an offset
   (`offset_window`, `offset_to_grain`): the planners read none of those on another time dimension;
-* a simple metric below a read it reaches is on a span model, whose read binds the range's own days;
+* a simple metric below a read it reaches, other than on its own aggregation time dimension, is on a span model,
+  whose read binds the range's own days;
 * the fact of a simple metric below a read it reaches does not declare the time dimension by that bare name;
 * that time dimension's grain is not the grain of the simple metric's own aggregation time dimension, so the grains
   the query may ask `metric_time` at would change;
@@ -259,6 +260,10 @@ class MetricReadOnValidationRule(PostResolutionQueryValidationRule):
         time_dimension_name = entry.time_dimension
         manifest_object_lookup = self._manifest_lookup.manifest_object_lookup
         simple_metric_input = manifest_object_lookup.simple_metric_name_to_input[metric_name]
+        # Its own aggregation time dimension: the metric is read as it always is (`effective_read_on`), so nothing
+        # below applies, a span model's read included.
+        if simple_metric_input.agg_time_dimension_name == time_dimension_name:
+            return None
         semantic_model = manifest_object_lookup.model_id_to_lookup[simple_metric_input.model_id].semantic_model
         if any(dimension.validity_params is not None for dimension in semantic_model.dimensions):
             return (
