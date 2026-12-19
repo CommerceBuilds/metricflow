@@ -338,4 +338,3 @@ def _describe(entry: MetricReadOn) -> str:
         parts.append(f"as its input {entry.input_alias!r}")
     parts.append(f"scoped to {entry.scope!r}")
     return " ".join(parts)
-

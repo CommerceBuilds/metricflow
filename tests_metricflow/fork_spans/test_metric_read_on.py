@@ -641,12 +641,17 @@ def test_the_depth_first_planner_refuses_a_request_with_read_on_entries(base_eng
         _sql(base_engine, metrics, _DAY, frozenset(), [entry])
 
 
-def test_the_read_on_source_nodes(base_engine: MetricFlowEngine) -> None:
+def test_the_read_on_source_nodes() -> None:
     """One per model and time dimension it declares that some input aggregates on another; none for a span model.
 
-    They are built in an id space of their own, after every other node, so every other node keeps its id.
+    They are built in an id space of their own, after every other node, so every other node keeps its id, and their
+    data sets are resolved at engine start, before any request.
     """
-    source_node_set = base_engine._dataflow_plan_builder._source_node_set
+    fresh_builder = _engine(_manifest())._dataflow_plan_builder
+    source_node_set = fresh_builder._source_node_set
+    resolved = fresh_builder._node_data_set_resolver._node_to_output_data_set
+    read_on_nodes = [node for nodes in source_node_set.read_on_source_nodes.values() for node in nodes]
+    assert len(read_on_nodes) > 0 and all(node in resolved for node in read_on_nodes)
 
     described = {
         name: sorted(node.parent_node.description for node in nodes)
@@ -676,12 +681,12 @@ def test_read_on_entries_leave_nothing_behind_for_the_next_request(
     used_engine = _engine(_manifest())
     entry = MetricReadOn.create(_LY, scope="shifted")
     for metric in ("sales", "sales_per_unit", "sales_filled"):
-        metrics = (MetricParameter(metric), MetricParameter(metric, alias="shifted"))
-        _sql(used_engine, metrics, _DAY, optimizations, [entry])
+        readings = (MetricParameter(metric), MetricParameter(metric, alias="shifted"))
+        _sql(used_engine, readings, _DAY, optimizations, [entry])
     fresh_engine = _engine(_manifest())
     for metric in ("sales", "sales_per_unit", "sales_filled", "sales_vs_basis"):
-        metrics = (MetricParameter(metric),)
-        assert _sql(used_engine, metrics, _DAY, optimizations) == _sql(fresh_engine, metrics, _DAY, optimizations)
+        plain = (MetricParameter(metric),)
+        assert _sql(used_engine, plain, _DAY, optimizations) == _sql(fresh_engine, plain, _DAY, optimizations)
 
 
 def _escaped(text: str) -> str:
@@ -694,8 +699,7 @@ def test_a_reading_renders_the_same_whichever_reading_an_engine_rendered_first(
 ) -> None:
     """Two fresh engines render readings on two dates in opposite orders: each reading's SQL is the same on both.
 
-    A read-on node's data set is resolved by the first request that reads on it, and kept: the SQL of a reading
-    depends on its request alone, never on which reading an engine resolved first.
+    The SQL of a reading depends on its request alone, never on which reading an engine rendered first.
     """
     readings = {
         time_dimension: (

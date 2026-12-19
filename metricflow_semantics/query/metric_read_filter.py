@@ -219,8 +219,6 @@ def scope_applies_at_or_below(
             return True
         if any(entry.names_read(current_metric, current_parent, current_alias, scope) for entry in scoped_read_ons):
             return True
-        return any(
-            _applies(input_name, current_metric, alias) for input_name, alias in input_metrics(current_metric)
-        )
+        return any(_applies(input_name, current_metric, alias) for input_name, alias in input_metrics(current_metric))
 
     return _applies(metric, parent, input_alias)

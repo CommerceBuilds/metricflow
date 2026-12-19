@@ -227,7 +227,7 @@ class ResolverInputForQuery(MetricFlowQueryResolverInput):
 
     @property
     def reads_by_entry(self) -> bool:
-        """FORK: whether the request carries filter or read-on entries, so may read one metric under several names."""
+        """FORK: whether the request carries filter or read-on entries, so an alias may name a reading of its own."""
         return len(self.metric_read_filters) > 0 or len(self.metric_read_ons) > 0
 
     @property

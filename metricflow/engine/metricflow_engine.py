@@ -518,6 +518,11 @@ class MetricFlowEngine(AbstractMetricFlowEngine):
             semantic_manifest_lookup=self._semantic_manifest_lookup,
         )
         node_output_resolver.cache_output_data_sets(source_node_set.all_nodes)
+        # FORK: the read-on nodes' data sets too, at start, so no request pays for resolving one
+        # (@see `SourceNodeSet.read_on_source_nodes`).
+        node_output_resolver.cache_output_data_sets(
+            tuple(node for nodes in source_node_set.read_on_source_nodes.values() for node in nodes)
+        )
 
         self._dataflow_plan_builder_cache = DataflowPlanBuilderCache()
         self._dataflow_plan_builder = DataflowPlanBuilder(

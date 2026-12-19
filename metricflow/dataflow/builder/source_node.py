@@ -138,8 +138,7 @@ class SourceNodeBuilder:
         One per (semantic model with simple-metric inputs, time dimension it declares), when some input of the model
         aggregates on another time dimension. None for a span model, whose read binds the range's own days and which
         is never read on another time dimension. They are built in an id space of their own, after every other node,
-        so no other node's id moves. Building one only creates it: its data set is resolved by the first request that
-        reads on it, and the resolver keeps it.
+        so no other node's id moves. The engine resolves their data sets at start too (`MetricFlowEngine.__init__`).
         """
         lookup = self._semantic_manifest_lookup.manifest_object_lookup
         model_reference_to_simple_metric_model_lookup = {
