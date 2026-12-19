@@ -34,45 +34,24 @@ class DuplicateMetricValidationRule(PostResolutionQueryValidationRule):
         where_filter_intersection: WhereFilterIntersection,
         resolution_path: MetricFlowQueryResolutionPath,
     ) -> MetricFlowQueryResolutionIssueSet:
-        # FORK: a request carrying filter entries on single metric reads may ask for one metric under several output
-        # names (a custom metric reads its base under its own alias, the entries scoped to it), so it counts
-        # (name, alias) pairs: `m` twice is still a duplicate, `m` beside `m AS x` is not. A request without entries
-        # counts names, exactly as upstream does. Two outputs under one column name are still refused by
-        # `UniqueOutputColumnValidationRule`.
-        if len(self._resolver_input_for_query.metric_read_filters) > 0:
-            name_alias_pairs = tuple(
-                (metric_spec.element_name, metric_spec.alias)
-                for metric_spec in self._resolve_metric_result.metric_specs
-            )
-            duplicate_names = sorted(
-                {name for name, alias in name_alias_pairs if name_alias_pairs.count((name, alias)) > 1}
-            )
-            if len(duplicate_names) > 0:
-                return MetricFlowQueryResolutionIssueSet.from_issue(
-                    DuplicateMetricIssue.from_parameters(
-                        query_resolution_path=resolution_path,
-                        duplicate_metric_references=tuple(
-                            MetricReference(element_name=name) for name in duplicate_names
-                        ),
-                    )
-                )
-            return MetricFlowQueryResolutionIssueSet.empty_instance()
-
-        duplicate_metric_references = tuple(
-            sorted(
-                metric_reference
-                for metric_reference in set(metrics_in_query)
-                if metrics_in_query.count(metric_reference) > 1
-            )
+        # FORK: any request may ask for one metric under several output names (a custom metric reads its base under
+        # its own alias, with or without filter entries scoped to it), so the rule counts (name, alias) pairs, not
+        # names: `m` twice is still a duplicate, `m` beside `m AS x` is not. Without an entry scoped to the alias, the
+        # two are one evaluation renamed twice at the end (`DataflowPlanBuilder._metric_specs_evaluated_under_alias`).
+        # Two outputs under one column name are still refused by `UniqueOutputColumnValidationRule`.
+        name_alias_pairs = tuple(
+            (metric_spec.element_name, metric_spec.alias) for metric_spec in self._resolve_metric_result.metric_specs
         )
-
-        if len(duplicate_metric_references) > 0:
+        duplicate_names = sorted(
+            {name for name, alias in name_alias_pairs if name_alias_pairs.count((name, alias)) > 1}
+        )
+        if len(duplicate_names) > 0:
             return MetricFlowQueryResolutionIssueSet.from_issue(
                 DuplicateMetricIssue.from_parameters(
-                    query_resolution_path=resolution_path, duplicate_metric_references=duplicate_metric_references
+                    query_resolution_path=resolution_path,
+                    duplicate_metric_references=tuple(MetricReference(element_name=name) for name in duplicate_names),
                 )
             )
-
         return MetricFlowQueryResolutionIssueSet.empty_instance()
 
     @override

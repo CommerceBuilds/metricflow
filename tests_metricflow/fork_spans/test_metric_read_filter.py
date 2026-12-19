@@ -13,7 +13,8 @@ one requested metric (its scope), or goes onto a simple metric's own filter inst
   are the unfiltered ones.
 - A requested metric scoped to itself stays apart from the same metric read as another requested metric's input
   outside the scope, in either order.
-- The duplicate-metric rule counts (name, alias) pairs in a request carrying entries, and names in one without.
+- The duplicate-metric rule counts (name, alias) pairs in every request. Without entries, a metric beside itself
+  under an alias is one read of its fact, renamed twice.
 - An entry that cannot apply as written is refused by name; the depth-first planner refuses a request carrying any.
 - So is an entry that reaches no read, or reaches only reads it does not apply to: a cumulative or conversion
   metric's input, a conversion metric's conversion input for an own entry, or a metric read as a group-by metric.
@@ -22,8 +23,9 @@ one requested metric (its scope), or goes onto a simple metric's own filter inst
 - A builder that planned a request with entries plans the same request without them as a fresh builder does.
 
 Each query runs through `MetricFlowEngine.explain` with a stub SQL client, and renders Postgres SQL with every
-dataflow optimization on, as the render service runs it, and with the passthrough planner alone. No select in it may
-name a column twice. Rows are read by running that SQL on SQLite over a small table, so the module needs no database.
+dataflow optimization on, as the render service runs it, and with the passthrough planner alone; a request without
+entries also runs with upstream's default optimizations. No select in it may name a column twice. Rows are read by
+running that SQL on SQLite over a small table, so the module needs no database.
 """
 
 from __future__ import annotations
@@ -50,6 +52,7 @@ from metricflow.protocols.sql_client import SqlEngine
 from metricflow.sql.render.postgres import PostgresSQLSqlPlanRenderer
 from metricflow.sql.sql_plan import SqlPlan
 from metricflow.sql.sql_select_node import SqlSelectStatementNode
+from metricflow.sql.sql_table_node import SqlTableNode
 from metricflow_semantic_interfaces.implementations.filters.where_filter import (
     PydanticWhereFilter,
     PydanticWhereFilterIntersection,
@@ -62,6 +65,7 @@ _STORE_SQL = "ticket_id__channel = 'store'"
 _WHERE = ("{{ TimeDimension('metric_time', 'day') }} >= '2020-01-01'",)
 _ALL = frozenset(DataflowPlanOptimization.all_optimizations())
 _PASSTHROUGH_ONLY = frozenset({DataflowPlanOptimization.PASSTHROUGH_METRIC_EVALUATION})
+_DEFAULT = frozenset(DataflowPlanOptimization.enabled_optimizations())
 _OPTIMIZATIONS = pytest.mark.parametrize("optimizations", (_ALL, _PASSTHROUGH_ONLY), ids=("all", "passthrough_only"))
 _GROUP_BYS = pytest.mark.parametrize(
     ("group_by_names", "where"), ((["ticket_id__region"], ()), (["metric_time__day"], _WHERE)), ids=("region", "day")
@@ -139,6 +143,22 @@ def _sql(
     order_by: Optional[Sequence[OrderByParameter]] = None,
     time_range: Optional[Tuple[datetime.datetime, datetime.datetime]] = None,
 ) -> str:
+    return _sql_and_plan(
+        engine, metrics, group_by_names, optimizations, metric_read_filters, where, order_by, time_range
+    )[0]
+
+
+def _sql_and_plan(
+    engine: MetricFlowEngine,
+    metrics: Sequence[MetricParameter],
+    group_by_names: Sequence[str],
+    optimizations: frozenset[DataflowPlanOptimization],
+    metric_read_filters: Sequence[MetricReadFilter] = (),
+    where: Sequence[str] = (),
+    order_by: Optional[Sequence[OrderByParameter]] = None,
+    time_range: Optional[Tuple[datetime.datetime, datetime.datetime]] = None,
+) -> Tuple[str, SqlPlan]:
+    """The rendered SQL, as `_sql` returns it, and the SQL plan it renders from."""
     request = MetricFlowQueryRequest.create(
         metrics=metrics,
         group_by_names=group_by_names,
@@ -153,7 +173,7 @@ def _sql(
         explain_result = engine.explain(request)
     sql_plan = explain_result.convert_to_execution_plan_result.convert_to_sql_plan_result.sql_plan
     assert _columns_named_twice(sql_plan) == []
-    return explain_result.sql_statement.sql
+    return explain_result.sql_statement.sql, sql_plan
 
 
 def _columns_named_twice(sql_plan: SqlPlan) -> List[str]:
@@ -171,6 +191,25 @@ def _columns_named_twice(sql_plan: SqlPlan) -> List[str]:
             aliases = [column.column_alias for column in node.select_columns]
             duplicates.extend(sorted({alias for alias in aliases if aliases.count(alias) > 1}))
     return duplicates
+
+
+def _fact_table_nodes(sql_plan: SqlPlan) -> int:
+    """How many nodes in the plan read the fact table `s.tickets`.
+
+    A CTE read twice still holds one such node, so a test counting reads with this also asserts the SQL has no CTE.
+    """
+    count = 0
+    seen: set[int] = set()
+    stack = [sql_plan.render_node]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        stack.extend(node.parent_nodes)
+        if isinstance(node, SqlTableNode) and node.sql_table.sql == "s.tickets":
+            count += 1
+    return count
 
 
 def _rows(sql: str) -> List[Dict[str, object]]:
@@ -320,10 +359,57 @@ def test_ordering_by_a_reading_under_its_alias(
     assert "ORDER BY store_growth" in sql
 
 
-def test_the_duplicate_rule_without_entries_counts_names(base_engine: MetricFlowEngine) -> None:
-    """Without entries, `sales` beside `sales AS other_sales` is refused, as upstream refuses it."""
+_WITH_DEFAULT = pytest.mark.parametrize(
+    "optimizations", (_DEFAULT, _ALL, _PASSTHROUGH_ONLY), ids=("default", "all", "passthrough_only")
+)
+
+
+@_WITH_DEFAULT
+def test_without_entries_a_metric_beside_itself_under_an_alias_is_one_read(
+    base_engine: MetricFlowEngine, optimizations: frozenset[DataflowPlanOptimization]
+) -> None:
+    """Without entries, `sales` beside `sales AS other_sales` is accepted, and both columns hold the same values.
+
+    It is one evaluation renamed twice: the SQL is one select over one read of the fact, with no CTE and no join, as
+    `sales` alone is.
+    """
+    metrics = (MetricParameter("sales"), MetricParameter("sales", alias="other_sales"))
+    sql, sql_plan = _sql_and_plan(base_engine, metrics, ["ticket_id__region"], optimizations)
+    alone_sql, alone_plan = _sql_and_plan(base_engine, _metrics("sales"), ["ticket_id__region"], optimizations)
+
+    assert {row["ticket_id__region"]: (row["sales"], row["other_sales"]) for row in _rows(sql)} == {
+        "east": (60.0, 60.0),
+        "west": (49.0, 49.0),
+    }
+    assert _fact_table_nodes(sql_plan) == _fact_table_nodes(alone_plan) == 1
+    for statement in (sql, alone_sql):
+        assert "WITH" not in statement and "JOIN" not in statement
+        assert statement.count("SELECT") == 1 and statement.count("GROUP BY") == 1
+
+
+@_WITH_DEFAULT
+def test_without_entries_ordering_by_either_name_orders_the_one_reading(
+    base_engine: MetricFlowEngine, optimizations: frozenset[DataflowPlanOptimization]
+) -> None:
+    """Ordered by `sales` or by `other_sales`, the rows come in the one order both columns share."""
+    metrics = (MetricParameter("sales"), MetricParameter("sales", alias="other_sales"))
+    for order_by_metric in metrics:
+        for descending, regions in ((False, ["west", "east"]), (True, ["east", "west"])):
+            order_by = (OrderByParameter(order_by_metric, descending=descending),)
+            rows = _rows(_sql(base_engine, metrics, ["ticket_id__region"], optimizations, order_by=order_by))
+            assert [row["ticket_id__region"] for row in rows] == regions
+
+
+@_WITH_DEFAULT
+def test_without_entries_a_metric_twice_and_one_column_name_twice_are_still_refused(
+    base_engine: MetricFlowEngine, optimizations: frozenset[DataflowPlanOptimization]
+) -> None:
+    """`sales` twice is a duplicate metric; `sales` beside `units AS sales` is one column name twice."""
     with pytest.raises(InvalidQueryException, match="duplicate metrics"):
-        _sql(base_engine, (MetricParameter("sales"), MetricParameter("sales", alias="other_sales")), [], _ALL)
+        _sql(base_engine, _metrics("sales", "sales"), [], optimizations)
+    with pytest.raises(InvalidQueryException, match="duplicate output column names") as refusal:
+        _sql(base_engine, (MetricParameter("sales"), MetricParameter("units", alias="sales")), [], optimizations)
+    assert "duplicate metrics" not in str(refusal.value)
 
 
 def test_the_duplicate_rule_with_entries_counts_name_alias_pairs(base_engine: MetricFlowEngine) -> None:
