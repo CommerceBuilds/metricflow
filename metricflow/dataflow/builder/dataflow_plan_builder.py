@@ -19,6 +19,7 @@ from metricflow_semantics.dag.sequential_id import (
 from metricflow_semantics.errors.custom_grain_not_supported import error_if_not_standard_grain
 from metricflow_semantics.errors.error_classes import (
     InvalidManifestException,
+    InvalidQueryException,
     MetricFlowInternalError,
     UnableToSatisfyQueryError,
 )
@@ -30,6 +31,12 @@ from metricflow_semantics.naming.linkable_spec_name import StructuredLinkableSpe
 from metricflow_semantics.query.group_by_item.filter_spec_resolution.filter_location import WhereFilterLocation
 from metricflow_semantics.query.group_by_item.filter_spec_resolution.filter_spec_lookup import (
     FilterSpecResolutionLookUp,
+)
+from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `_build_query_output_node`
+    MetricReadFilter,
+    as_where_filter_intersection,
+    own_filter_templates,
+    scope_names,
 )
 from metricflow_semantics.specs.column_assoc import ColumnAssociationResolver
 from metricflow_semantics.specs.constant_property_spec import ConstantPropertySpec
@@ -218,6 +225,7 @@ class DataflowPlanBuilder:
         option_set = DataflowPlanOptionSet(
             optimizations=frozenset(optimizations),
             output_group_by_metric_instances=False,
+            metric_read_filters=query_spec.metric_read_filters,  # FORK: @see `_build_simple_metric_recipe`
         )
         metrics_output_node = self._build_query_output_node(
             query_spec=query_spec,
@@ -236,9 +244,11 @@ class DataflowPlanBuilder:
             desired_output_group_by_item_specs=(
                 query_spec.dimension_specs + query_spec.time_dimension_specs + query_spec.entity_specs
             ),
-            order_by_specs=query_spec.order_by_specs,
+            order_by_specs=DataflowPlanBuilder._order_by_specs_for_evaluated_columns(query_spec),  # FORK
             output_sql_table=output_sql_table,
             limit=query_spec.limit,
+            # FORK: @see `_metric_specs_evaluated_under_alias`
+            metric_specs_evaluated_under_alias=DataflowPlanBuilder._metric_specs_evaluated_under_alias(query_spec),
         )
 
         plan_id = DagId.from_id_prefix(StaticIdPrefix.DATAFLOW_PLAN_PREFIX)
@@ -288,10 +298,14 @@ class DataflowPlanBuilder:
             pushdown_enabled_types=frozenset({PredicateInputType.TIME_RANGE_CONSTRAINT}),
         )
 
+        # FORK: a requested metric with an alias is evaluated under it when a filter entry's scope needs that (@see
+        # `_metric_specs_evaluated_under_alias`). Every other alias is still only a rename at the end.
+        metric_specs_evaluated_under_alias = DataflowPlanBuilder._metric_specs_evaluated_under_alias(query_spec)
         metric_specs = tuple(
             MetricSpec.create(
                 element_name=metric_spec.element_name,
                 where_filter_specs=query_level_filter_specs,
+                alias=metric_spec.alias if metric_spec in metric_specs_evaluated_under_alias else None,  # FORK
             )
             for metric_spec in query_spec.metric_specs
         )
@@ -305,6 +319,14 @@ class DataflowPlanBuilder:
                     manifest_object_lookup=self._manifest_object_lookup,
                     metric_lookup=self._metric_lookup,
                     column_association_resolver=self._column_association_resolver,
+                    metric_read_filters=query_spec.metric_read_filters,  # FORK: @see `metric_read_filter.py`
+                )
+            elif query_spec.metric_read_filters:
+                # FORK: only the passthrough planner applies the request's filter entries on single metric reads. A
+                # request carrying them is refused here rather than planned without them.
+                raise InvalidQueryException(
+                    "Metric read filters need the passthrough metric-evaluation planner: enable"
+                    " `DataflowPlanOptimization.PASSTHROUGH_METRIC_EVALUATION` on the request."
                 )
             else:
                 me_planner = DepthFirstSearchMetricEvaluationPlanner(
@@ -692,6 +714,7 @@ class DataflowPlanBuilder:
             filter_spec_factory=filter_spec_factory,
             descendant_filter_specs=conversion_metric_filter_specs,
             queried_linkable_specs=queried_linkable_specs,
+            metric_read_filters=option_set.metric_read_filters,  # FORK: @see `_build_simple_metric_recipe`
         )
         # TODO: [custom granularity] change this to an assertion once we're sure there aren't exceptions
         if not StructuredLinkableSpecName.from_name(
@@ -824,6 +847,7 @@ class DataflowPlanBuilder:
             ),
             additional_filter_specs=cumulative_metric_filter_spec_set,
             filter_spec_factory=filter_spec_factory,
+            metric_read_filters=option_set.metric_read_filters,  # FORK: @see `_build_simple_metric_recipe`
         )
         aggregated_node = self.build_aggregated_simple_metric_input(
             simple_metric_recipe=simple_metric_recipe,
@@ -881,6 +905,7 @@ class DataflowPlanBuilder:
             cumulative_description=None,
             filter_spec_factory=filter_spec_factory,
             additional_filter_specs=metric_spec.where_filter_specs,
+            metric_read_filters=option_set.metric_read_filters,  # FORK: @see `_build_simple_metric_recipe`
         )
 
         aggregated_simple_metric_input_node = self.build_aggregated_simple_metric_input(
@@ -1024,6 +1049,7 @@ class DataflowPlanBuilder:
         order_by_specs: Sequence[OrderBySpec],
         output_sql_table: Optional[SqlTable] = None,
         limit: Optional[int] = None,
+        metric_specs_evaluated_under_alias: FrozenSet[MetricSpec] = frozenset(),
     ) -> DataflowPlanNode:
         """Adds order by / limit / alias / write nodes.
 
@@ -1035,6 +1061,8 @@ class DataflowPlanBuilder:
             order_by_specs: If specified, add an order-by node using these specs.
             output_sql_table: If specified, add a node that writes the output to the given table.
             limit: If specified, add a node that limits the number of rows.
+            metric_specs_evaluated_under_alias: FORK: those of `desired_output_metric_specs` that `parent_node` already
+            outputs under their alias (@see `_metric_specs_evaluated_under_alias`). They are not renamed.
 
         Returns: A dataflow branch that represents the parent node with the added operations to produce a sink node.
         """
@@ -1043,6 +1071,14 @@ class DataflowPlanBuilder:
         if order_by_specs or limit:
             sink_node = OrderByLimitNode.create(order_by_specs=list(order_by_specs), limit=limit, parent_node=sink_node)
 
+        # FORK: a metric evaluated under its alias is output under it already; renaming it again would also rename the
+        # same metric requested without an alias. The order-by node above orders by the columns it is given
+        # (@see `_order_by_specs_for_evaluated_columns`).
+        desired_output_metric_specs = tuple(
+            metric_spec
+            for metric_spec in desired_output_metric_specs
+            if metric_spec not in metric_specs_evaluated_under_alias
+        )
         output_specs = tuple(desired_output_metric_specs) + tuple(desired_output_group_by_item_specs)
 
         if any(spec.alias is not None for spec in output_specs):
@@ -1057,6 +1093,63 @@ class DataflowPlanBuilder:
             write_result_node = WriteToResultTableNode.create(parent_node=sink_node, output_sql_table=output_sql_table)
 
         return write_result_node
+
+    @staticmethod
+    def _metric_specs_evaluated_under_alias(query_spec: MetricFlowQuerySpec) -> FrozenSet[MetricSpec]:
+        """FORK: the requested metric specs evaluated under their alias, not renamed to it at the end.
+
+        Upstream evaluates every requested metric under its name and renames it at the end, so one metric read under
+        two output names is one evaluation renamed twice. A metric that a request's filter entry is scoped to reads
+        differently from the same metric outside the scope (@see `metric_read_filter.py`), so when it carries an alias
+        it is evaluated under that alias: a separate evaluation, whose output is already named. So is an aliased reading
+        that, renamed at the end, would be planned under a name a scope names: of a metric the request also reads
+        under a scoped output name, or of a metric whose own name is another reading's scoped output name. A reading
+        renamed at the end is then never under a scope. Empty for a request without filter entries, which is then
+        planned exactly as upstream plans it.
+        """
+        scoped = scope_names(query_spec.metric_read_filters)
+        names_under_a_scope = scoped | frozenset(
+            metric_spec.element_name
+            for metric_spec in query_spec.metric_specs
+            if (metric_spec.alias or metric_spec.element_name) in scoped
+        )
+        return frozenset(
+            metric_spec
+            for metric_spec in query_spec.metric_specs
+            if metric_spec.alias is not None and metric_spec.element_name in names_under_a_scope
+        )
+
+    @staticmethod
+    def _order_by_specs_for_evaluated_columns(query_spec: MetricFlowQuerySpec) -> Tuple[OrderBySpec, ...]:
+        """FORK: the query's order-by specs, each metric named by the column its reading is evaluated under.
+
+        In a request carrying filter entries, an order-by item naming a metric by its alias keeps the alias
+        (`MetricFlowQueryResolver._resolve_order_by`). The order-by node comes before the rename at the end, so it
+        orders by the alias only when that reading is evaluated under it (@see `_metric_specs_evaluated_under_alias`),
+        and by the metric's name otherwise. An item naming the metric without an alias means its reading without one,
+        or else its only reading. A request without entries keeps its order-by specs as upstream resolved them.
+        """
+        if len(query_spec.metric_read_filters) == 0:
+            return query_spec.order_by_specs
+        evaluated_under_alias = DataflowPlanBuilder._metric_specs_evaluated_under_alias(query_spec)
+        mapped: List[OrderBySpec] = []
+        for order_by_spec in query_spec.order_by_specs:
+            item = order_by_spec.instance_spec
+            if not isinstance(item, MetricSpec):
+                mapped.append(order_by_spec)
+                continue
+            readings = [spec for spec in query_spec.metric_specs if spec.element_name == item.element_name]
+            if item.alias is not None or any(spec.alias is None for spec in readings):
+                readings = [spec for spec in readings if spec.alias == item.alias]
+            reading = readings[0] if len(readings) == 1 else None
+            alias = reading.alias if reading is not None and reading in evaluated_under_alias else None
+            mapped.append(
+                OrderBySpec(
+                    instance_spec=MetricSpec.create(element_name=item.element_name, alias=alias),
+                    descending=order_by_spec.descending,
+                )
+            )
+        return tuple(mapped)
 
     @staticmethod
     def _add_alias_node(
@@ -1460,6 +1553,7 @@ class DataflowPlanBuilder:
         filter_spec_factory: WhereFilterSpecFactory,
         descendant_filter_specs: Sequence[WhereFilterSpec],
         queried_linkable_specs: LinkableSpecSet,
+        metric_read_filters: Sequence[MetricReadFilter] = (),  # FORK: @see `_build_simple_metric_recipe`
     ) -> Tuple[SimpleMetricRecipe, SimpleMetricRecipe]:
         """Return base / conversion recipes for computing a conversion metric."""
         metric = self._metric_lookup.get_metric(metric_reference)
@@ -1490,6 +1584,7 @@ class DataflowPlanBuilder:
                 child_metric_offset_window=None,
                 child_metric_offset_to_grain=None,
                 additional_filter_specs=additional_filter_specs,
+                metric_read_filters=metric_read_filters,  # FORK: @see `_build_simple_metric_recipe`
             )
             # Filters should only be applied to base metrics.
             for input_metric, additional_filter_specs in [
@@ -1512,6 +1607,7 @@ class DataflowPlanBuilder:
         cumulative_description: Optional[CumulativeDescription],
         filter_spec_factory: WhereFilterSpecFactory,
         additional_filter_specs: Sequence[WhereFilterSpec],
+        metric_read_filters: Sequence[MetricReadFilter] = (),
     ) -> SimpleMetricRecipe:
         """Return the recipe required to compute the simple metric with modifications as specified by args.
 
@@ -1528,6 +1624,16 @@ class DataflowPlanBuilder:
         metric_defined_filter_specs = filter_spec_factory.create_from_where_filter_intersection(
             filter_location=WhereFilterLocation.for_metric(simple_metric_input.metric_reference),
             filter_intersection=simple_metric_input.filter,
+        )
+        # FORK: the request's own-filter entries on this simple metric join its own definition filter, after it,
+        # wherever the metric is read (@see `metric_read_filter.py`). They were resolved at the same location.
+        metric_defined_filter_specs = tuple(metric_defined_filter_specs) + tuple(
+            filter_spec_factory.create_from_where_filter_intersection(
+                filter_location=WhereFilterLocation.for_metric(simple_metric_input.metric_reference),
+                filter_intersection=as_where_filter_intersection(
+                    own_filter_templates(metric_read_filters, simple_metric_input.name)
+                ),
+            )
         )
 
         metric_filter_split = self._query_helper.split_filters_by_aggregation_time_dimension_references(

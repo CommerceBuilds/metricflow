@@ -1,0 +1,43 @@
+---
+semantic_model:
+  name: tickets
+  description: |
+    FORK: the read-filter tests' fact. One row per ticket, sold in a channel and a region, carrying the ticket's own
+    figures and last year's for it. Each `_ly` measure is counted on the day the row is last year's figure for, so a
+    last-year metric is read in a branch of its own.
+  node_relation:
+    schema_name: $source_schema
+    alias: tickets
+  defaults:
+    agg_time_dimension: ds
+  measures:
+    - name: ticket_sales
+      agg: sum
+      expr: net_amount
+    - name: ticket_units
+      agg: sum
+      expr: units
+    - name: ticket_sales_ly
+      agg: sum
+      expr: net_amount_ly
+      agg_time_dimension: ly_for_date
+    - name: ticket_units_ly
+      agg: sum
+      expr: units_ly
+      agg_time_dimension: ly_for_date
+  dimensions:
+    - name: ds
+      type: time
+      type_params:
+        time_granularity: day
+    - name: ly_for_date
+      type: time
+      type_params:
+        time_granularity: day
+    - name: channel
+      type: categorical
+    - name: region
+      type: categorical
+  entities:
+    - name: ticket_id
+      type: primary

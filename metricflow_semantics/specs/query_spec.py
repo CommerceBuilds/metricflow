@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 from collections import defaultdict
@@ -9,6 +10,7 @@ from metricflow_semantics.filters.time_constraint import TimeRangeConstraint
 from metricflow_semantics.query.group_by_item.filter_spec_resolution.filter_spec_lookup import (
     FilterSpecResolutionLookUp,
 )
+from metricflow_semantics.query.metric_read_filter import MetricReadFilter  # FORK: @see `metric_read_filters`
 from metricflow_semantics.specs.dimension_spec import DimensionSpec
 from metricflow_semantics.specs.entity_spec import EntitySpec
 from metricflow_semantics.specs.group_by_metric_spec import GroupByMetricSpec
@@ -73,6 +75,9 @@ class MetricFlowQuerySpec(SerializableDataclass):
     input_spec_order: InputSpecOrder = field(
         default_factory=lambda: InputSpecOrder(group_by_item_specs=(), metric_specs=())
     )
+    # FORK: the request's filter entries on single metric reads, carried to the dataflow plan builder and its
+    # metric-evaluation planner (@see `metric_read_filter.py`). Empty for a request without any.
+    metric_read_filters: Tuple[MetricReadFilter, ...] = ()
 
     @property
     def linkable_specs(self) -> LinkableSpecSet:  # noqa: D102
@@ -99,4 +104,5 @@ class MetricFlowQuerySpec(SerializableDataclass):
             min_max_only=self.min_max_only,
             apply_group_by=self.apply_group_by,
             input_spec_order=self.input_spec_order,
+            metric_read_filters=self.metric_read_filters,  # FORK: @see `metric_read_filters`
         )

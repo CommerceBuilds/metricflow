@@ -5,9 +5,16 @@ import itertools
 import logging
 from collections import defaultdict
 from collections.abc import Mapping, Sequence, Set
+from typing import Optional
 
 from metricflow_semantics.errors.error_classes import MetricFlowInternalError
 from metricflow_semantics.model.semantics.metric_lookup import MetricLookup
+from metricflow_semantics.query.group_by_item.filter_spec_resolution.filter_location import WhereFilterLocation
+from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `__init__`
+    MetricReadFilter,
+    as_where_filter_intersection,
+    read_filter_templates,
+)
 from metricflow_semantics.semantic_graph.lookups.manifest_object_lookup import ManifestObjectLookup
 from metricflow_semantics.specs.column_assoc import ColumnAssociationResolver
 from metricflow_semantics.specs.instance_spec import LinkableInstanceSpec
@@ -108,6 +115,7 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
         manifest_object_lookup: ManifestObjectLookup,
         metric_lookup: MetricLookup,
         column_association_resolver: ColumnAssociationResolver,
+        metric_read_filters: Sequence[MetricReadFilter] = (),
     ) -> None:
         super().__init__(
             manifest_object_lookup=manifest_object_lookup,
@@ -116,6 +124,9 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
         )
 
         self._level_resolver: MetricEvaluationLevelResolver = MetricEvaluationLevelResolver(manifest_object_lookup)
+        # FORK: the request's filter entries on single metric reads (@see `metric_read_filter.py`). A planner is built
+        # for one plan, so they are this plan's. Empty, the planner plans exactly as upstream's does.
+        self._metric_read_filters = tuple(metric_read_filters)
 
     @override
     def build_plan(
@@ -131,6 +142,12 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
                 "Building metric evaluation plan",
                 metric_specs=metric_specs,
             )
+        )
+
+        # FORK: a requested metric's own read takes the entries without a parent that apply under its scope, after the
+        # query-level filters. Each requested metric is its own scope, named by its output name.
+        metric_specs = tuple(
+            self._with_requested_read_filters(metric_spec, filter_spec_factory) for metric_spec in metric_specs
         )
 
         # Traverse the metric dependency graph and collect the query elements.
@@ -151,6 +168,7 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
                 query_element=query_element,
                 query_element_collector=query_element_collector,
                 filter_spec_factory=filter_spec_factory,
+                scope=self._scope_of_requested(query_element.metric_spec),  # FORK: @see `_scope_of_requested`
             )
 
         query_element_lookup: MetricQueryElementLookup = query_element_collector
@@ -176,7 +194,9 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
 
         # Create the nodes for level 0.
         base_metric_query_elements = level_to_query_elements[0]
-        base_metric_query_node_builder = BaseMetricQueryNodeBuilder(self._manifest_object_lookup)
+        base_metric_query_node_builder = BaseMetricQueryNodeBuilder(
+            self._manifest_object_lookup, metric_read_filters=self._metric_read_filters  # FORK: own-filter entries
+        )
         base_metric_query_nodes = base_metric_query_node_builder.build_nodes(base_metric_query_elements)
         logger.debug(
             LazyFormat(
@@ -537,8 +557,12 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
         query_element: MetricQueryElement,
         query_element_collector: MetricQueryElementCollector,
         filter_spec_factory: WhereFilterSpecFactory,
+        scope: Optional[str] = None,
     ) -> None:
-        """Traverse the metric dependency graph for the query element and recursively collect input elements."""
+        """Traverse the metric dependency graph for the query element and recursively collect input elements.
+
+        FORK: `scope` is the output name of the requested metric this element is read under.
+        """
         if query_element in query_element_collector.query_elements:
             return
 
@@ -575,6 +599,10 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
                 metric_name=metric_name,
                 filter_spec_factory=filter_spec_factory,
                 additional_filter_specs=additional_filter_specs,
+                # FORK: the request's entries on these inputs' reads, and the scope that marks an input read
+                # differently under it (@see `MetricEvaluationPlanner._build_input_metric_specs_for_derived_metric`).
+                metric_read_filters=self._metric_read_filters,
+                scope=scope,
             )
 
             input_query_elements: list[MetricQueryElement] = []
@@ -590,11 +618,43 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
                     query_element=input_query_element,
                     query_element_collector=query_element_collector,
                     filter_spec_factory=filter_spec_factory,
+                    scope=scope,  # FORK: @see the docstring.
                 )
 
             query_element_collector.add_query_element(query_element, input_query_elements=input_query_elements)
         else:
             assert_values_exhausted(metric_type)
+
+    @staticmethod
+    def _scope_of_requested(metric_spec: MetricSpec) -> str:
+        """FORK: the scope a requested metric's reads are under: its output name, its alias or else its name.
+
+        A requested metric carries its alias here only when it is evaluated under it
+        (`DataflowPlanBuilder._metric_specs_evaluated_under_alias`). A metric whose alias is only a rename at the end
+        is planned under its name, which then names no scope, as its alias names none.
+        """
+        return metric_spec.alias or metric_spec.element_name
+
+    def _with_requested_read_filters(
+        self, metric_spec: MetricSpec, filter_spec_factory: WhereFilterSpecFactory
+    ) -> MetricSpec:
+        """FORK: a requested metric's spec with the entries on its own read: those without a parent, in its scope.
+
+        They resolve at the input-metric location, as a read entry's templates do wherever the metric is read.
+        """
+        templates = read_filter_templates(
+            self._metric_read_filters,
+            metric=metric_spec.element_name,
+            parent=None,
+            scope=self._scope_of_requested(metric_spec),
+        )
+        if len(templates) == 0:
+            return metric_spec
+        entry_filter_specs = filter_spec_factory.create_from_where_filter_intersection(
+            filter_location=WhereFilterLocation.for_input_metric(input_metric_reference=metric_spec.reference),
+            filter_intersection=as_where_filter_intersection(templates),
+        )
+        return metric_spec.with_where_filter_specs((*metric_spec.where_filter_specs, *entry_filter_specs))
 
     def _group_query_elements_by_level(
         self, query_element_lookup: MetricQueryElementLookup

@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import itertools
@@ -38,6 +39,7 @@ from metricflow_semantics.query.issues.parsing.invalid_metric import InvalidMetr
 from metricflow_semantics.query.issues.parsing.invalid_min_max_only import InvalidMinMaxOnlyIssue
 from metricflow_semantics.query.issues.parsing.invalid_order import InvalidOrderByItemIssue
 from metricflow_semantics.query.issues.parsing.no_metric_or_group_by import NoMetricOrGroupByIssue
+from metricflow_semantics.query.metric_read_filter import MetricReadFilter  # FORK: @see `_build_filter_spec_lookup`
 from metricflow_semantics.query.order_by_helper import OrderByHelper
 from metricflow_semantics.query.query_resolution import (
     InputToIssueSetMapping,
@@ -57,6 +59,9 @@ from metricflow_semantics.query.resolver_inputs.query_resolver_inputs import (
 )
 from metricflow_semantics.query.suggestion_generator import QueryItemSuggestionGenerator
 from metricflow_semantics.query.validation_rules.duplicate_metric import DuplicateMetricValidationRule
+from metricflow_semantics.query.validation_rules.metric_read_filter_rule import (  # FORK: @see `resolve_query`
+    MetricReadFilterValidationRule,
+)
 from metricflow_semantics.query.validation_rules.metric_time_requirements import MetricTimeQueryValidationRule
 from metricflow_semantics.query.validation_rules.query_validator import PostResolutionQueryValidator
 from metricflow_semantics.query.validation_rules.unique_column_names import UniqueOutputColumnValidationRule
@@ -314,7 +319,14 @@ class MetricFlowQueryResolver:
         metric_specs: Sequence[MetricSpec],
         group_by_item_specs: Sequence[LinkableInstanceSpec],
         query_resolution_path: MetricFlowQueryResolutionPath,
+        keep_metric_alias: bool = False,
     ) -> ResolveOrderByResult:
+        """FORK: with `keep_metric_alias`, an order-by item naming a metric by its alias keeps that alias on its spec.
+
+        A request carrying filter entries on single metric reads may read one metric under several output names, each
+        a different reading (@see `metric_read_filter.py`), and the alias is what tells them apart. The dataflow plan
+        builder orders by the column that reading is evaluated under. Without it, as upstream, the alias is stripped.
+        """
         mapping_items: List[InputToIssueSetMappingItem] = []
         order_by_specs: MutableOrderedSet[OrderBySpec] = MutableOrderedSet()
 
@@ -333,9 +345,16 @@ class MetricFlowQueryResolver:
                 # If an order-by specifies an alias, the matching can only be done with specs in the query that
                 # have the same alias.
                 else:
-                    specs_matching_order_by.update(
-                        possible_input.spec_pattern.match(order_by_helper.specs_with_alias(possible_input.alias))
+                    matched_specs = possible_input.spec_pattern.match(
+                        order_by_helper.specs_with_alias(possible_input.alias)
                     )
+                    # FORK: @see the docstring.
+                    if keep_metric_alias:
+                        matched_specs = [
+                            spec.with_alias(possible_input.alias) if isinstance(spec, MetricSpec) else spec
+                            for spec in matched_specs
+                        ]
+                    specs_matching_order_by.update(matched_specs)
 
             if len(specs_matching_order_by) != 1:
                 mapping_items.append(
@@ -439,11 +458,14 @@ class MetricFlowQueryResolver:
     def _build_filter_spec_lookup(
         self,
         resolution_dag: GroupByItemResolutionDag,
+        metric_read_filters: Sequence[MetricReadFilter] = (),
     ) -> FilterSpecResolutionLookUp:
         where_filter_spec_resolver = WhereFilterSpecResolver(
             manifest_lookup=self._manifest_lookup,
             resolution_dag=resolution_dag,
             spec_pattern_factory=self._where_filter_pattern_factory,
+            # FORK: the request's filter entries resolve with the metrics they filter (@see `metric_read_filter.py`).
+            metric_read_filters=metric_read_filters,
         )
 
         return where_filter_spec_resolver.resolve_lookup()
@@ -536,6 +558,7 @@ class MetricFlowQueryResolver:
             resolver_inputs_for_order_by_items=order_by_item_inputs,
             metric_specs=metric_specs,
             group_by_item_specs=group_by_item_specs,
+            keep_metric_alias=len(resolver_input_for_query.metric_read_filters) > 0,  # FORK: @see `_resolve_order_by`
             query_resolution_path=query_resolution_path,
         )
         order_by_specs = resolve_order_by_result.order_by_specs
@@ -543,7 +566,9 @@ class MetricFlowQueryResolver:
             mappings_to_merge.append(resolve_order_by_result.input_to_issue_set_mapping)
 
         # Resolve all where filters in the DAG and generate mappings if there are issues.
-        filter_spec_lookup = self._build_filter_spec_lookup(resolution_dag)
+        filter_spec_lookup = self._build_filter_spec_lookup(
+            resolution_dag, metric_read_filters=resolver_input_for_query.metric_read_filters  # FORK
+        )
         for filter_spec_resolution in filter_spec_lookup.spec_resolutions:
             if filter_spec_resolution.issue_set.has_issues:
                 mappings_to_merge.append(
@@ -605,6 +630,14 @@ class MetricFlowQueryResolver:
                     resolve_metric_result=resolve_metrics_result,
                 ),
                 UniqueOutputColumnValidationRule(
+                    manifest_lookup=self._manifest_lookup,
+                    resolver_input_for_query=resolver_input_for_query,
+                    resolve_group_by_item_result=resolve_group_by_item_result,
+                    resolve_metric_result=resolve_metrics_result,
+                ),
+                # FORK: checks the request's filter entries on single metric reads. It finds nothing to check in a
+                # request without any.
+                MetricReadFilterValidationRule(
                     manifest_lookup=self._manifest_lookup,
                     resolver_input_for_query=resolver_input_for_query,
                     resolve_group_by_item_result=resolve_group_by_item_result,
@@ -692,6 +725,7 @@ class MetricFlowQueryResolver:
                     group_by_item_specs=group_by_item_specs,
                     metric_specs=metric_specs,
                 ),
+                metric_read_filters=resolver_input_for_query.metric_read_filters,  # FORK: @see `MetricFlowQuerySpec`
             ),
             resolution_dag=resolution_dag,
             filter_spec_lookup=filter_spec_lookup,

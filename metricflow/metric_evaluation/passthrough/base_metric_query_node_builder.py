@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import logging
@@ -6,6 +7,10 @@ from collections.abc import Iterable, Sequence
 from typing import Optional
 
 from metricflow_semantics.errors.error_classes import MetricFlowInternalError
+from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `_build_group_key`
+    MetricReadFilter,
+    own_filter_templates,
+)
 from metricflow_semantics.semantic_graph.lookups.manifest_object_lookup import ManifestObjectLookup
 from metricflow_semantics.semantic_graph.model_id import SemanticModelId
 from metricflow_semantics.specs.metric_spec import MetricSpec
@@ -49,8 +54,13 @@ class BaseMetricQueryNodeBuilder:
     as separate queries).
     """
 
-    def __init__(self, manifest_object_lookup: ManifestObjectLookup) -> None:  # noqa: D107
+    def __init__(  # noqa: D107
+        self,
+        manifest_object_lookup: ManifestObjectLookup,
+        metric_read_filters: Sequence[MetricReadFilter] = (),  # FORK: @see `_build_group_key`
+    ) -> None:
         self._manifest_object_lookup = manifest_object_lookup
+        self._metric_read_filters = tuple(metric_read_filters)
 
     def build_nodes(self, query_elements: Iterable[MetricQueryElement]) -> Sequence[MetricQueryNode]:
         """Build metric query nodes for the provided base metric query elements.
@@ -134,6 +144,12 @@ class BaseMetricQueryNodeBuilder:
             filters_from_metric_definition = tuple(
                 metric_filter_spec.where_sql_template for metric_filter_spec in metric_filter.where_filters
             )
+        # FORK: the request's own-filter entries on this metric join its own definition filter, so they group as it
+        # does (@see `metric_read_filter.py`).
+        filters_from_metric_definition = (
+            *filters_from_metric_definition,
+            *own_filter_templates(self._metric_read_filters, metric_name),
+        )
 
         return BaseMetricsQueryElementGroupKey(
             model_id=model_id,
@@ -145,6 +161,7 @@ class BaseMetricQueryNodeBuilder:
             offset_window_from_metric_spec=metric_query_spec.offset_window,
             offset_to_grain_from_metric_spec=metric_query_spec.offset_to_grain,
             query_properties=query_element.query_properties,
+            scope_from_metric_spec=metric_query_spec.scope,  # FORK: @see `BaseMetricsQueryElementGroupKey`
         )
 
     @staticmethod
@@ -187,3 +204,5 @@ class BaseMetricsQueryElementGroupKey:
     # Not needed as `non_simple_metric_spec` will prevent grouping of simple metrics with non-simple metrics, but
     # saves a lookup.
     metric_type: MetricType
+    # FORK: reads apart only by scope are never one query (@see `MetricSpec.scope`).
+    scope_from_metric_spec: Optional[str] = None

@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import logging
@@ -8,6 +9,12 @@ from typing import Optional
 from metricflow_semantics.errors.custom_grain_not_supported import error_if_not_standard_grain
 from metricflow_semantics.model.semantics.metric_lookup import MetricLookup
 from metricflow_semantics.query.group_by_item.filter_spec_resolution.filter_location import WhereFilterLocation
+from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `_build_input_metric_specs_for_derived_metric`
+    MetricReadFilter,
+    as_where_filter_intersection,
+    read_filter_templates,
+    scope_applies_at_or_below,
+)
 from metricflow_semantics.semantic_graph.lookups.manifest_object_lookup import ManifestObjectLookup
 from metricflow_semantics.specs.column_assoc import ColumnAssociationResolver
 from metricflow_semantics.specs.instance_spec import LinkableInstanceSpec
@@ -56,8 +63,15 @@ class MetricEvaluationPlanner(ABC):
         metric_name: str,
         additional_filter_specs: Iterable[WhereFilterSpec],
         filter_spec_factory: WhereFilterSpecFactory,
+        metric_read_filters: Sequence[MetricReadFilter] = (),
+        scope: Optional[str] = None,
     ) -> Sequence[MetricSpec]:
-        """For a metric that has input metrics (e.g. derived), return the metric specs for the input."""
+        """For a metric that has input metrics (e.g. derived), return the metric specs for the input.
+
+        FORK: `metric_read_filters` are the request's filter entries on single metric reads, and `scope` the output name
+        of the requested metric these inputs are read under (@see `metric_read_filter.py`). Both default to none, which
+        builds the specs exactly as upstream does.
+        """
         metric = self._manifest_object_lookup.get_metric(metric_name)
 
         # This is the filter that's defined for the metric in the configs.
@@ -75,6 +89,20 @@ class MetricEvaluationPlanner(ABC):
                         input_metric_reference=input_metric.as_reference
                     ),
                     filter_intersection=input_metric.filter,
+                )
+            )
+            # FORK: the request's entries on this input's read under this metric and scope, right after the input's
+            # own YAML filter: where a manifest copy's input would have carried them, so the read renders the same.
+            where_filter_specs.extend(
+                filter_spec_factory.create_from_where_filter_intersection(
+                    filter_location=WhereFilterLocation.for_input_metric(
+                        input_metric_reference=input_metric.as_reference
+                    ),
+                    filter_intersection=as_where_filter_intersection(
+                        read_filter_templates(
+                            metric_read_filters, metric=input_metric.name, parent=metric_name, scope=scope
+                        )
+                    ),
                 )
             )
             where_filter_specs.extend(metric_definition_filter_specs)
@@ -101,5 +129,20 @@ class MetricEvaluationPlanner(ABC):
                 ),
                 offset_to_grain=input_metric_offset_to_grain,
             )
+            # FORK: an input read differently under this scope than outside it carries the scope as its identity, so it
+            # is never taken for the same read outside the scope (@see `MetricSpec.scope`).
+            if scope is not None and scope_applies_at_or_below(
+                metric_read_filters,
+                metric=input_metric.name,
+                parent=metric_name,
+                scope=scope,
+                input_metric_names=self._input_metric_names,
+            ):
+                spec = spec.with_scope(scope)
             input_metric_specs.append(spec)
         return input_metric_specs
+
+    def _input_metric_names(self, metric_name: str) -> Sequence[str]:
+        """FORK: the names of a metric's direct inputs, for `scope_applies_at_or_below`."""
+        metric = self._manifest_object_lookup.get_metric(metric_name)
+        return tuple(input_metric.name for input_metric in metric.input_metrics)

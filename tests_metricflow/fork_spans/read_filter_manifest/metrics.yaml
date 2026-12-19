@@ -1,0 +1,94 @@
+---
+metric:
+  name: sales
+  description: "FORK: a plain metric."
+  type: SIMPLE
+  type_params:
+    measure: ticket_sales
+---
+metric:
+  name: units
+  description: "FORK: a plain metric."
+  type: SIMPLE
+  type_params:
+    measure: ticket_units
+---
+metric:
+  name: sales_ly
+  description: "FORK: last year's `sales`, over its twin measure."
+  type: SIMPLE
+  type_params:
+    measure: ticket_sales_ly
+---
+metric:
+  name: units_ly
+  description: "FORK: last year's `units`, over its twin measure."
+  type: SIMPLE
+  type_params:
+    measure: ticket_units_ly
+---
+metric:
+  name: sales_per_unit
+  description: "FORK: a ratio reading `sales` and `units`."
+  type: ratio
+  type_params:
+    numerator:
+      name: sales
+    denominator:
+      name: units
+---
+metric:
+  name: sales_vs_ly
+  description: "FORK: a difference reading `sales` too: a second parent of it."
+  type: DERIVED
+  type_params:
+    expr: sales - sales_ly
+    metrics:
+      - name: sales
+      - name: sales_ly
+---
+metric:
+  name: units_vs_ly
+  description: "FORK: a difference reading `units`: with `sales_per_unit`, a second parent of it."
+  type: DERIVED
+  type_params:
+    expr: units - units_ly
+    metrics:
+      - name: units
+      - name: units_ly
+---
+metric:
+  name: sales_growth
+  description: "FORK: a derived metric over a derived member, `sales_vs_ly`, as a last-year comparison is."
+  type: DERIVED
+  type_params:
+    expr: sales_vs_ly / NULLIF(sales_ly, 0)
+    metrics:
+      - name: sales_vs_ly
+      - name: sales_ly
+---
+metric:
+  name: store_sales_vs_ly
+  description: "FORK: `sales_vs_ly` with both inputs narrowed to the store channel, as a manifest copy writes it."
+  type: DERIVED
+  type_params:
+    expr: sales - sales_ly
+    metrics:
+      - name: sales
+        filter: |
+          {{ Dimension('ticket_id__channel') }} = 'store'
+      - name: sales_ly
+        filter: |
+          {{ Dimension('ticket_id__channel') }} = 'store'
+---
+metric:
+  name: store_growth
+  description: "FORK: `sales_growth` over the copy above, as a manifest copy of a custom metric writes it."
+  type: DERIVED
+  type_params:
+    expr: store_sales_vs_ly / NULLIF(sales_ly, 0)
+    metrics:
+      - name: store_sales_vs_ly
+      - name: sales_ly
+        filter: |
+          {{ Dimension('ticket_id__channel') }} = 'store'
