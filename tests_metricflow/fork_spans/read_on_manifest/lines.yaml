@@ -1,0 +1,114 @@
+---
+semantic_model:
+  name: lines
+  description: |
+    FORK: the read-on tests' fact. One row per sales line, in a channel, carrying the day it is last year's figure for
+    (`ly_for_date`, a column, as a last-year date is) and the day it is the prior period's figure for (`pp_for_date`,
+    an expression over the line's own day, as a prior-period date is). `ds_month` is the line's day at a month grain.
+    `ticket_count` aggregates on `ly_for_date` already, as a last-year twin does.
+  node_relation:
+    schema_name: $source_schema
+    alias: lines
+  defaults:
+    agg_time_dimension: ds
+  measures:
+    - name: line_sales
+      agg: sum
+      expr: net_amount
+    - name: line_units
+      agg: sum
+      expr: units
+    - name: line_tickets_ly
+      agg: sum
+      expr: tickets
+      agg_time_dimension: ly_for_date
+    - name: line_last_units
+      agg: sum
+      expr: units
+      non_additive_dimension:
+        name: ds
+        window_choice: max
+  dimensions:
+    - name: ds
+      type: time
+      type_params:
+        time_granularity: day
+    - name: ly_for_date
+      type: time
+      type_params:
+        time_granularity: day
+    - name: pp_for_date
+      type: time
+      expr: date(ds, '+7 day')
+      type_params:
+        time_granularity: day
+    - name: ds_month
+      type: time
+      expr: ds
+      type_params:
+        time_granularity: month
+    - name: channel
+      type: categorical
+    - name: has_ly
+      type: categorical
+  entities:
+    - name: line
+      type: primary
+---
+semantic_model:
+  name: visits
+  description: "FORK: a fact that declares no `ly_for_date`, so no metric on it is read on that dimension."
+  node_relation:
+    schema_name: $source_schema
+    alias: visits
+  defaults:
+    agg_time_dimension: ds
+  measures:
+    - name: visit_count
+      agg: sum
+      expr: "1"
+  dimensions:
+    - name: ds
+      type: time
+      type_params:
+        time_granularity: day
+  entities:
+    - name: visit
+      type: primary
+---
+semantic_model:
+  name: stock_spans
+  description: |
+    FORK: a span model, which declares `ly_for_date` but is never read on it: its read binds the range's days.
+  node_relation:
+    schema_name: $source_schema
+    alias: stock_spans
+  defaults:
+    agg_time_dimension: ds
+  primary_entity: stock_span
+  dimensions:
+    - name: ds
+      type: time
+      type_params:
+        time_granularity: day
+    - name: ly_for_date
+      type: time
+      type_params:
+        time_granularity: day
+    - name: span_from
+      type: time
+      expr: valid_from
+      type_params:
+        time_granularity: day
+        validity_params:
+          is_start: True
+    - name: span_to
+      type: time
+      expr: valid_to
+      type_params:
+        time_granularity: day
+        validity_params:
+          is_end: True
+  measures:
+    - name: stock_units
+      agg: sum

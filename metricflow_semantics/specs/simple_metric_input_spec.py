@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -23,6 +24,10 @@ from metricflow_semantic_interfaces.type_enums import TimeGranularity
 class SimpleMetricInputSpec(InstanceSpec):  # noqa: D101
     element_name: str
     fill_nulls_with: Optional[int] = None
+    # FORK: the time dimension of its fact this input is aggregated on instead of its own, for a read on another
+    # time dimension (`MetricSpec.read_on`). The recipe search then takes only a source node that offers the input on
+    # that dimension (`SourceNodeSet.read_on_source_nodes`). It names no column: the input's column is its name.
+    read_on: Optional[str] = None
 
     @property
     def dunder_name(self) -> str:  # noqa: D102
@@ -63,6 +68,9 @@ class SimpleMetricRecipe:
     # Filters intentionally deferred from pre-aggregation application. They are applied after aggregation and after
     # an optional post-aggregation time-spine join.
     deferred_filter_specs: Tuple[WhereFilterSpec, ...]
+    # FORK: the time dimension of its fact this read aggregates on, when it is not its own (`MetricSpec.read_on`);
+    # `simple_metric_input` then names that dimension as its aggregation time dimension. None everywhere else.
+    read_on: Optional[str] = None
 
     @cached_property
     def combined_filter_specs(self) -> Sequence[WhereFilterSpec]:

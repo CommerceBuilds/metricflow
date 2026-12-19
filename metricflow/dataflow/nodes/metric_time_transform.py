@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -25,9 +26,13 @@ class MetricTimeDimensionTransformNode(DataflowPlanNode):
 
     Attributes:
         aggregation_time_dimension_reference: The time dimension that simple-metric inputs in the input should be aggregated to.
+        read_on_date: FORK: the node instead passes every simple-metric input whose own aggregation time dimension is
+            another, each read on this one (`SimpleMetricInputSpec.read_on`): the source of a read on another time
+            dimension of its fact (`MetricSpec.read_on`). False, as upstream.
     """
 
     aggregation_time_dimension_reference: TimeDimensionReference
+    read_on_date: bool = False
 
     def __post_init__(self) -> None:  # noqa: D105
         super().__post_init__()
@@ -37,10 +42,12 @@ class MetricTimeDimensionTransformNode(DataflowPlanNode):
     def create(  # noqa: D102
         parent_node: DataflowPlanNode,
         aggregation_time_dimension_reference: TimeDimensionReference,
+        read_on_date: bool = False,  # FORK: @see the class docstring.
     ) -> MetricTimeDimensionTransformNode:
         return MetricTimeDimensionTransformNode(
             parent_nodes=(parent_node,),
             aggregation_time_dimension_reference=aggregation_time_dimension_reference,
+            read_on_date=read_on_date,
         )
 
     @classmethod
@@ -52,6 +59,9 @@ class MetricTimeDimensionTransformNode(DataflowPlanNode):
 
     @property
     def description(self) -> str:  # noqa: D102
+        # FORK: a read-on node says so; every other node's description is upstream's.
+        if self.read_on_date:
+            return f"Metric Time Dimension '{self.aggregation_time_dimension_reference.element_name}', Read On"
         return f"Metric Time Dimension '{self.aggregation_time_dimension_reference.element_name}'"
 
     @property
@@ -60,14 +70,20 @@ class MetricTimeDimensionTransformNode(DataflowPlanNode):
 
     @property
     def displayed_properties(self) -> Sequence[DisplayedProperty]:  # noqa: D102
-        return tuple(super().displayed_properties) + (
-            DisplayedProperty("aggregation_time_dimension", self.aggregation_time_dimension_reference.element_name),
+        # FORK: shown only on a read-on node, so every other node displays as upstream's does.
+        read_on_properties = (DisplayedProperty("read_on_date", True),) if self.read_on_date else ()
+        return (
+            tuple(super().displayed_properties)
+            + (DisplayedProperty("aggregation_time_dimension", self.aggregation_time_dimension_reference.element_name),)
+            + read_on_properties
         )
 
     def functionally_identical(self, other_node: DataflowPlanNode) -> bool:  # noqa: D102
         return (
             isinstance(other_node, self.__class__)
             and other_node.aggregation_time_dimension_reference == self.aggregation_time_dimension_reference
+            # FORK: a read-on node outputs other inputs than the node on the same time dimension, never combined.
+            and other_node.read_on_date == self.read_on_date
         )
 
     def with_new_parents(  # noqa: D102
@@ -77,4 +93,5 @@ class MetricTimeDimensionTransformNode(DataflowPlanNode):
         return MetricTimeDimensionTransformNode.create(
             parent_node=new_parent_nodes[0],
             aggregation_time_dimension_reference=self.aggregation_time_dimension_reference,
+            read_on_date=self.read_on_date,  # FORK: @see the class docstring.
         )

@@ -34,12 +34,12 @@ class DuplicateMetricValidationRule(PostResolutionQueryValidationRule):
         where_filter_intersection: WhereFilterIntersection,
         resolution_path: MetricFlowQueryResolutionPath,
     ) -> MetricFlowQueryResolutionIssueSet:
-        # FORK: a request carrying filter entries on single metric reads may ask for one metric under several output
-        # names (a custom metric reads its base under its own alias, the entries scoped to it), so it counts
-        # (name, alias) pairs: `m` twice is still a duplicate, `m` beside `m AS x` is not. A request without entries
-        # counts names, exactly as upstream does. Two outputs under one column name are still refused by
-        # `UniqueOutputColumnValidationRule`.
-        if len(self._resolver_input_for_query.metric_read_filters) > 0:
+        # FORK: a request carrying filter entries on single metric reads, or read-on entries, may ask for one metric
+        # under several output names (a custom metric reads its base under its own alias, the entries scoped to it; a
+        # comparison reads its base on another time dimension under its own alias), so it counts (name, alias) pairs:
+        # `m` twice is still a duplicate, `m` beside `m AS x` is not. A request without entries counts names, exactly
+        # as upstream does. Two outputs under one column name are still refused by `UniqueOutputColumnValidationRule`.
+        if self._resolver_input_for_query.reads_by_entry:
             name_alias_pairs = tuple(
                 (metric_spec.element_name, metric_spec.alias)
                 for metric_spec in self._resolve_metric_result.metric_specs

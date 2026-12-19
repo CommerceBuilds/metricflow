@@ -4,15 +4,17 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
-from typing import Optional
+from typing import Optional, Tuple
 
 from metricflow_semantics.errors.custom_grain_not_supported import error_if_not_standard_grain
 from metricflow_semantics.model.semantics.metric_lookup import MetricLookup
 from metricflow_semantics.query.group_by_item.filter_spec_resolution.filter_location import WhereFilterLocation
 from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `_build_input_metric_specs_for_derived_metric`
     MetricReadFilter,
+    MetricReadOn,
     as_where_filter_intersection,
     read_filter_templates,
+    read_on_for,
     scope_applies_at_or_below,
 )
 from metricflow_semantics.semantic_graph.lookups.manifest_object_lookup import ManifestObjectLookup
@@ -65,12 +67,15 @@ class MetricEvaluationPlanner(ABC):
         filter_spec_factory: WhereFilterSpecFactory,
         metric_read_filters: Sequence[MetricReadFilter] = (),
         scope: Optional[str] = None,
+        metric_read_ons: Sequence[MetricReadOn] = (),
+        read_on: Optional[str] = None,
     ) -> Sequence[MetricSpec]:
         """For a metric that has input metrics (e.g. derived), return the metric specs for the input.
 
         FORK: `metric_read_filters` are the request's filter entries on single metric reads, and `scope` the output name
-        of the requested metric these inputs are read under (@see `metric_read_filter.py`). Both default to none, which
-        builds the specs exactly as upstream does.
+        of the requested metric these inputs are read under (@see `metric_read_filter.py`). `metric_read_ons` are its
+        read-on entries, and `read_on` the time dimension this metric's own read is on, which every input inherits
+        (@see `MetricReadOn`). All default to none, which builds the specs exactly as upstream does.
         """
         metric = self._manifest_object_lookup.get_metric(metric_name)
 
@@ -100,7 +105,11 @@ class MetricEvaluationPlanner(ABC):
                     ),
                     filter_intersection=as_where_filter_intersection(
                         read_filter_templates(
-                            metric_read_filters, metric=input_metric.name, parent=metric_name, scope=scope
+                            metric_read_filters,
+                            metric=input_metric.name,
+                            parent=metric_name,
+                            scope=scope,
+                            input_alias=input_metric.alias,
                         )
                     ),
                 )
@@ -136,13 +145,48 @@ class MetricEvaluationPlanner(ABC):
                 metric=input_metric.name,
                 parent=metric_name,
                 scope=scope,
-                input_metric_names=self._input_metric_names,
+                input_metrics=self._input_metrics,
+                metric_read_ons=metric_read_ons,
+                input_alias=input_metric.alias,
             ):
                 spec = spec.with_scope(scope)
+            # FORK: an input is read on the time dimension its parent is read on, or else on the one a read-on entry
+            # names for it (@see `MetricSpec.read_on`).
+            input_read_on = self.effective_read_on(
+                input_metric.name,
+                read_on
+                or read_on_for(
+                    metric_read_ons,
+                    metric=input_metric.name,
+                    parent=metric_name,
+                    input_alias=input_metric.alias,
+                    scope=scope,
+                ),
+            )
+            if input_read_on is not None:
+                spec = spec.with_read_on(input_read_on)
             input_metric_specs.append(spec)
         return input_metric_specs
 
-    def _input_metric_names(self, metric_name: str) -> Sequence[str]:
-        """FORK: the names of a metric's direct inputs, for `scope_applies_at_or_below`."""
+    def _input_metrics(self, metric_name: str) -> Sequence[Tuple[str, Optional[str]]]:
+        """FORK: a metric's direct inputs, each as (name, alias), for `scope_applies_at_or_below`."""
         metric = self._manifest_object_lookup.get_metric(metric_name)
-        return tuple(input_metric.name for input_metric in metric.input_metrics)
+        return tuple((input_metric.name, input_metric.alias) for input_metric in metric.input_metrics)
+
+    def effective_read_on(self, metric_name: str, read_on: Optional[str]) -> Optional[str]:
+        """FORK: the time dimension a read of `metric_name` on `read_on` carries as its identity, or None.
+
+        None when `read_on` is None, or when every simple metric below the read aggregates on `read_on` already: such
+        a read is the read it always is, and is taken for it (@see `MetricSpec.read_on`).
+        """
+        if read_on is None:
+            return None
+
+        def differs(name: str) -> bool:
+            simple_metric_input = self._manifest_object_lookup.simple_metric_name_to_input.get(name)
+            if simple_metric_input is not None:
+                return simple_metric_input.agg_time_dimension_name != read_on
+            metric = self._manifest_object_lookup.get_metric(name)
+            return any(differs(input_metric.name) for input_metric in metric.input_metrics)
+
+        return read_on if differs(metric_name) else None

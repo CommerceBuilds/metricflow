@@ -12,8 +12,10 @@ from metricflow_semantics.model.semantics.metric_lookup import MetricLookup
 from metricflow_semantics.query.group_by_item.filter_spec_resolution.filter_location import WhereFilterLocation
 from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `__init__`
     MetricReadFilter,
+    MetricReadOn,
     as_where_filter_intersection,
     read_filter_templates,
+    read_on_for,
     scope_applies_at_or_below,
 )
 from metricflow_semantics.semantic_graph.lookups.manifest_object_lookup import ManifestObjectLookup
@@ -117,6 +119,7 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
         metric_lookup: MetricLookup,
         column_association_resolver: ColumnAssociationResolver,
         metric_read_filters: Sequence[MetricReadFilter] = (),
+        metric_read_ons: Sequence[MetricReadOn] = (),
     ) -> None:
         super().__init__(
             manifest_object_lookup=manifest_object_lookup,
@@ -128,6 +131,8 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
         # FORK: the request's filter entries on single metric reads (@see `metric_read_filter.py`). A planner is built
         # for one plan, so they are this plan's. Empty, the planner plans exactly as upstream's does.
         self._metric_read_filters = tuple(metric_read_filters)
+        # FORK: the request's read-on entries (@see `MetricReadOn`), this plan's too. Empty, they change nothing.
+        self._metric_read_ons = tuple(metric_read_ons)
 
     @override
     def build_plan(
@@ -604,6 +609,9 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
                 # differently under it (@see `MetricEvaluationPlanner._build_input_metric_specs_for_derived_metric`).
                 metric_read_filters=self._metric_read_filters,
                 scope=scope,
+                # FORK: the read-on entries, and the time dimension this read is on, which its inputs inherit.
+                metric_read_ons=self._metric_read_ons,
+                read_on=metric_spec.read_on,
             )
 
             input_query_elements: list[MetricQueryElement] = []
@@ -642,7 +650,8 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
         """FORK: a requested metric's spec with the entries on its own read, and its scope where one applies below it.
 
         The entries are those without a parent, in its scope. They resolve at the input-metric location, as a read
-        entry's templates do wherever the metric is read.
+        entry's templates do wherever the metric is read. A read-on entry naming its own read sets the time dimension
+        it is read on (@see `MetricSpec.read_on`).
         """
         templates = read_filter_templates(
             self._metric_read_filters,
@@ -665,9 +674,18 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
             metric=metric_spec.element_name,
             parent=None,
             scope=scope,
-            input_metric_names=self._input_metric_names,
+            input_metrics=self._input_metrics,
+            metric_read_ons=self._metric_read_ons,
         ):
             metric_spec = metric_spec.with_scope(scope)
+        read_on = self.effective_read_on(
+            metric_spec.element_name,
+            read_on_for(
+                self._metric_read_ons, metric=metric_spec.element_name, parent=None, input_alias=None, scope=scope
+            ),
+        )
+        if read_on is not None:
+            metric_spec = metric_spec.with_read_on(read_on)
         return metric_spec
 
     def _group_query_elements_by_level(
