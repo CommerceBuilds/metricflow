@@ -92,3 +92,21 @@ metric:
       - name: sales_ly
         filter: |
           {{ Dimension('ticket_id__channel') }} = 'store'
+---
+metric:
+  name: sales_to_date
+  description: "FORK: a cumulative metric, whose input is a read no filter entry applies to."
+  type: cumulative
+  type_params:
+    measure: ticket_sales
+---
+metric:
+  name: units_to_sales
+  description: "FORK: a conversion metric, whose conversion input the resolution DAG does not hold."
+  type: conversion
+  type_params:
+    conversion_type_params:
+      base_measure: ticket_units
+      conversion_measure: ticket_sales
+      entity: ticket_id
+      calculation: conversions

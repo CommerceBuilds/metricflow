@@ -33,6 +33,9 @@ from metricflow_semantics.query.group_by_item.resolution_path import MetricFlowQ
 from metricflow_semantics.query.issues.issues_base import (
     MetricFlowQueryResolutionIssueSet,
 )
+from metricflow_semantics.query.issues.parsing.ambiguous_order_by_metric import (  # FORK: @see `_resolve_order_by`
+    AmbiguousOrderByMetricIssue,
+)
 from metricflow_semantics.query.issues.parsing.invalid_apply_group_by import InvalidApplyGroupByIssue
 from metricflow_semantics.query.issues.parsing.invalid_limit import InvalidLimitIssue
 from metricflow_semantics.query.issues.parsing.invalid_metric import InvalidMetricIssue
@@ -68,6 +71,7 @@ from metricflow_semantics.query.validation_rules.unique_column_names import Uniq
 from metricflow_semantics.semantic_graph.attribute_resolution.group_by_item_set import (
     GroupByItemSet,
 )
+from metricflow_semantics.specs.group_by_metric_spec import GroupByMetricSpec  # FORK: @see `_group_by_metric_names`
 from metricflow_semantics.specs.instance_spec import InstanceSpec, LinkableInstanceSpec
 from metricflow_semantics.specs.metric_spec import MetricSpec
 from metricflow_semantics.specs.order_by_spec import OrderBySpec
@@ -356,7 +360,30 @@ class MetricFlowQueryResolver:
                         ]
                     specs_matching_order_by.update(matched_specs)
 
-            if len(specs_matching_order_by) != 1:
+            # FORK: with entries, a metric named by its name alone, which the request outputs only under several
+            # aliases, matches more than one output column: refused, naming them. Without an alias it means the
+            # reading without one, or else the only reading
+            # (@see `DataflowPlanBuilder._order_by_specs_for_evaluated_columns`).
+            matched_item = mf_first_item(specs_matching_order_by) if len(specs_matching_order_by) == 1 else None
+            ambiguous_columns = (
+                MetricFlowQueryResolver._ambiguous_order_by_columns(matched_item, metric_specs)
+                if keep_metric_alias and matched_item is not None
+                else ()
+            )
+            if matched_item is not None and len(ambiguous_columns) > 0:
+                mapping_items.append(
+                    InputToIssueSetMappingItem(
+                        resolver_input=resolver_input_for_order_by,
+                        issue_set=MetricFlowQueryResolutionIssueSet.from_issue(
+                            AmbiguousOrderByMetricIssue.from_parameters(
+                                metric_name=matched_item.element_name,
+                                output_columns=ambiguous_columns,
+                                query_resolution_path=query_resolution_path,
+                            )
+                        ),
+                    )
+                )
+            elif len(specs_matching_order_by) != 1:
                 mapping_items.append(
                     InputToIssueSetMappingItem(
                         resolver_input=resolver_input_for_order_by,
@@ -380,6 +407,30 @@ class MetricFlowQueryResolver:
             input_to_issue_set_mapping=InputToIssueSetMapping(items=tuple(mapping_items)),
             order_by_specs=tuple(order_by_specs),
         )
+
+    @staticmethod
+    def _group_by_metric_names(
+        group_by_item_specs: Sequence[LinkableInstanceSpec], filter_spec_lookup: FilterSpecResolutionLookUp
+    ) -> Tuple[str, ...]:
+        """FORK: the metrics a query reads as group-by metrics, in its group-by items or in any filter it resolves."""
+        specs = list(group_by_item_specs)
+        for filter_spec_resolution in filter_spec_lookup.spec_resolutions:
+            specs.extend(filter_spec_resolution.resolved_group_by_item_set.specs)
+        return tuple(sorted({spec.element_name for spec in specs if isinstance(spec, GroupByMetricSpec)}))
+
+    @staticmethod
+    def _ambiguous_order_by_columns(order_by_item: InstanceSpec, metric_specs: Sequence[MetricSpec]) -> Tuple[str, ...]:
+        """FORK: the output columns an order-by item naming a metric by name alone could mean, when more than one.
+
+        Empty when the item has an alias, is not a metric, or names a metric the request reads without an alias or
+        under one alias only.
+        """
+        if not isinstance(order_by_item, MetricSpec) or order_by_item.alias is not None:
+            return ()
+        readings = [spec for spec in metric_specs if spec.element_name == order_by_item.element_name]
+        if len(readings) < 2 or any(spec.alias is None for spec in readings):
+            return ()
+        return tuple(spec.alias for spec in readings if spec.alias is not None)
 
     @staticmethod
     def _resolve_limit_input(
@@ -642,6 +693,9 @@ class MetricFlowQueryResolver:
                     resolver_input_for_query=resolver_input_for_query,
                     resolve_group_by_item_result=resolve_group_by_item_result,
                     resolve_metric_result=resolve_metrics_result,
+                    group_by_metric_names=MetricFlowQueryResolver._group_by_metric_names(
+                        group_by_item_specs, filter_spec_lookup
+                    ),
                 ),
             ),
         )

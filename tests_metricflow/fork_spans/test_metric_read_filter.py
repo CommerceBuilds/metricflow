@@ -11,9 +11,14 @@ one requested metric (its scope), or goes onto a simple metric's own filter inst
 - A scoped reading of a metric under an alias, beside the same metric unscoped, keeps each one's derived members
   apart (`MetricSpec.scope`): it returns the rows a manifest copy of the custom metric returns, and the base's rows
   are the unfiltered ones.
+- A requested metric scoped to itself stays apart from the same metric read as another requested metric's input
+  outside the scope, in either order.
 - The duplicate-metric rule counts (name, alias) pairs in a request carrying entries, and names in one without.
 - An entry that cannot apply as written is refused by name; the depth-first planner refuses a request carrying any.
-- Ordering by a reading evaluated under its alias orders by that alias.
+- So is an entry that reaches no read, or reaches only reads it does not apply to: a cumulative or conversion
+  metric's input, a conversion metric's conversion input for an own entry, or a metric read as a group-by metric.
+- Ordering by a reading evaluated under its alias orders by that alias; ordering by a metric's bare name when it is
+  output only under several aliases is refused, naming them.
 - A builder that planned a request with entries plans the same request without them as a fresh builder does.
 
 Each query runs through `MetricFlowEngine.explain` with a stub SQL client, and renders Postgres SQL with every
@@ -582,3 +587,131 @@ def test_a_reading_whose_name_is_another_readings_scope_stays_unfiltered(
         "east": (7.0, 12 / 28),
         "west": (-6.0, 4 / 5),
     }
+
+
+@_OPTIMIZATIONS
+@pytest.mark.parametrize(
+    "metric_names",
+    (("sales_vs_ly", "sales_growth"), ("sales_growth", "sales_vs_ly")),
+    ids=("scoped_first", "scoped_last"),
+)
+def test_a_scoped_requested_metric_stays_apart_from_its_unscoped_read_as_an_input(
+    base_engine: MetricFlowEngine, optimizations: frozenset[DataflowPlanOptimization], metric_names: Sequence[str]
+) -> None:
+    """`sales_vs_ly` scoped to itself, beside `sales_growth`, which reads `sales_vs_ly` as an input outside the scope.
+
+    The requested `sales_vs_ly` carries its scope as its identity, so neither read is taken for the other, in either
+    order: `sales_vs_ly` reads store rows (east 40 - 28), and `sales_growth` all rows (east 7 / 53, not 12 / 53).
+    """
+    entries = tuple(MetricReadFilter.create(name, [_STORE], scope="sales_vs_ly") for name in ("sales", "sales_ly"))
+    rows = _rows(_sql(base_engine, _metrics(*metric_names), ["ticket_id__region"], optimizations, entries))
+
+    assert {row["ticket_id__region"]: (row["sales_vs_ly"], row["sales_growth"]) for row in rows} == {
+        "east": (12.0, pytest.approx(0.132, abs=5e-4)),
+        "west": (4.0, -6 / 55),
+    }
+    assert {row["ticket_id__region"]: row["sales_growth"] for row in rows}["east"] == 7 / 53
+
+
+def test_ordering_by_a_bare_name_with_two_aliased_readings_is_refused(base_engine: MetricFlowEngine) -> None:
+    """`sales_growth AS a` and `sales_growth AS b`, ordered by `sales_growth`: refused, naming both columns."""
+    entries = tuple(
+        MetricReadFilter.create(name, [_STORE], scope=scope) for scope in ("a", "b") for name in ("sales", "sales_ly")
+    )
+    request = MetricFlowQueryRequest.create(
+        metrics=(MetricParameter("sales_growth", alias="a"), MetricParameter("sales_growth", alias="b")),
+        group_by_names=["ticket_id__region"],
+        order_by_names=["sales_growth"],
+        dataflow_plan_optimizations=set(_ALL),
+        metric_read_filters=entries,
+    )
+    with pytest.raises(InvalidQueryException) as raised:
+        with SequentialIdGenerator.id_number_space(0):
+            base_engine.explain(request)
+    assert "The order-by item 'sales_growth' matches more than one output column: 'a', 'b'." in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("metric_names", "entry", "reason"),
+    (
+        # An entry the request never reaches.
+        (
+            ("sales",),
+            MetricReadFilter.create("sales", [_STORE], parent="sales_vs_ly"),
+            "the entry on metric 'sales' under parent 'sales_vs_ly' reaches no read: the request never reads metric"
+            " 'sales' as the entry names it",
+        ),
+        (
+            ("sales_per_unit", "sales_vs_ly"),
+            MetricReadFilter.create("units", [_STORE], scope="sales_vs_ly"),
+            "the entry on metric 'units' scoped to 'sales_vs_ly' reaches no read",
+        ),
+        (
+            ("sales",),
+            MetricReadFilter.create("units", [_STORE], own=True),
+            "the own-filter entry on metric 'units' reaches no read",
+        ),
+        # A read entry under a cumulative or conversion metric's input.
+        (
+            ("sales_to_date",),
+            MetricReadFilter.create("sales", [_STORE]),
+            "the entry on metric 'sales' reaches metric 'sales' as an input of the cumulative or conversion metric"
+            " 'sales_to_date', where read entries do not apply",
+        ),
+        (
+            ("units_to_sales",),
+            MetricReadFilter.create("units", [_STORE]),
+            "the entry on metric 'units' reaches metric 'units' as an input of the cumulative or conversion metric"
+            " 'units_to_sales', where read entries do not apply",
+        ),
+        (
+            ("sales_vs_ly", "sales_to_date"),
+            MetricReadFilter.create("sales", [_STORE]),
+            "as an input of the cumulative or conversion metric 'sales_to_date'",
+        ),
+        # An own entry on a metric read only as a conversion input.
+        (
+            ("units_to_sales",),
+            MetricReadFilter.create("sales", [_STORE], own=True),
+            "the own-filter entry on metric 'sales' reaches metric 'sales' only as the conversion input of"
+            " 'units_to_sales', where its filter cannot be resolved",
+        ),
+    ),
+    ids=(
+        "unread_parent",
+        "unread_scope",
+        "unread_own",
+        "cumulative_input",
+        "conversion_base_input",
+        "cumulative_input_beside_a_planned_read",
+        "own_on_conversion_input_only",
+    ),
+)
+def test_an_entry_that_reaches_no_read_it_applies_to_is_refused_by_name(
+    base_engine: MetricFlowEngine, metric_names: Sequence[str], entry: MetricReadFilter, reason: str
+) -> None:
+    """Findings 3 to 5 of the review: one walk over the request's reads refuses, naming the entry and its metric.
+
+    Each was accepted before and filtered nothing, or, for an own entry read only as a conversion input, raised a
+    `RuntimeError` while the plan was built.
+    """
+    with pytest.raises(InvalidQueryException) as raised:
+        _sql(base_engine, _metrics(*metric_names), ["metric_time__day"], _ALL, [entry])
+    assert reason in str(raised.value)
+
+
+def test_an_own_entry_on_a_metric_read_as_a_group_by_metric_is_refused(base_engine: MetricFlowEngine) -> None:
+    """`units` with an own entry, read as a group-by metric in the query's filter: refused, naming the metric.
+
+    The group-by metric's subquery is planned without the request's entries, so the request rendered with `units`
+    unfiltered there, unlike the manifest copy whose `units` carries the filter as its own.
+    """
+    where = ("{{ Metric('units', group_by=['ticket_id']) }} >= 2",)
+    entry = MetricReadFilter.create("units", [_STORE], own=True)
+    for metric_names in (("sales",), ("sales", "units")):
+        with pytest.raises(InvalidQueryException) as raised:
+            _sql(base_engine, _metrics(*metric_names), ["ticket_id__region"], _ALL, [entry], where)
+        assert (
+            "the own-filter entry on metric 'units' reaches metric 'units' read as, or inside, a group-by metric"
+            in str(raised.value)
+        )

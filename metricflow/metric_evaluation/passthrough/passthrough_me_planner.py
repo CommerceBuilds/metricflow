@@ -14,6 +14,7 @@ from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `__ini
     MetricReadFilter,
     as_where_filter_intersection,
     read_filter_templates,
+    scope_applies_at_or_below,
 )
 from metricflow_semantics.semantic_graph.lookups.manifest_object_lookup import ManifestObjectLookup
 from metricflow_semantics.specs.column_assoc import ColumnAssociationResolver
@@ -638,9 +639,10 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
     def _with_requested_read_filters(
         self, metric_spec: MetricSpec, filter_spec_factory: WhereFilterSpecFactory
     ) -> MetricSpec:
-        """FORK: a requested metric's spec with the entries on its own read: those without a parent, in its scope.
+        """FORK: a requested metric's spec with the entries on its own read, and its scope where one applies below it.
 
-        They resolve at the input-metric location, as a read entry's templates do wherever the metric is read.
+        The entries are those without a parent, in its scope. They resolve at the input-metric location, as a read
+        entry's templates do wherever the metric is read.
         """
         templates = read_filter_templates(
             self._metric_read_filters,
@@ -648,13 +650,25 @@ class PassThroughMetricEvaluationPlanner(MetricEvaluationPlanner):
             parent=None,
             scope=self._scope_of_requested(metric_spec),
         )
-        if len(templates) == 0:
-            return metric_spec
-        entry_filter_specs = filter_spec_factory.create_from_where_filter_intersection(
-            filter_location=WhereFilterLocation.for_input_metric(input_metric_reference=metric_spec.reference),
-            filter_intersection=as_where_filter_intersection(templates),
-        )
-        return metric_spec.with_where_filter_specs((*metric_spec.where_filter_specs, *entry_filter_specs))
+        if len(templates) > 0:
+            entry_filter_specs = filter_spec_factory.create_from_where_filter_intersection(
+                filter_location=WhereFilterLocation.for_input_metric(input_metric_reference=metric_spec.reference),
+                filter_intersection=as_where_filter_intersection(templates),
+            )
+            metric_spec = metric_spec.with_where_filter_specs((*metric_spec.where_filter_specs, *entry_filter_specs))
+        # A requested metric read differently under its own scope carries the scope as its identity too, as an input
+        # does: without it, another requested metric reading the same metric as an input, outside this scope, would be
+        # taken for this reading, or this reading for it (@see `MetricSpec.scope`).
+        scope = self._scope_of_requested(metric_spec)
+        if scope_applies_at_or_below(
+            self._metric_read_filters,
+            metric=metric_spec.element_name,
+            parent=None,
+            scope=scope,
+            input_metric_names=self._input_metric_names,
+        ):
+            metric_spec = metric_spec.with_scope(scope)
+        return metric_spec
 
     def _group_query_elements_by_level(
         self, query_element_lookup: MetricQueryElementLookup
