@@ -742,7 +742,6 @@ def test_an_own_entry_on_a_metric_read_inside_a_nested_group_by_metric_is_refuse
 
     with pytest.raises(InvalidQueryException) as raised:
         _sql(_engine(manifest), _metrics("units"), ["ticket_id__region"], _ALL, [entry], where)
-    assert (
-        "the own-filter entry on metric 'units' reaches metric 'units' read as, or inside, a group-by metric"
-        in str(raised.value)
+    assert "the own-filter entry on metric 'units' reaches metric 'units' read as, or inside, a group-by metric" in str(
+        raised.value
     )
