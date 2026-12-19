@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import itertools
@@ -45,12 +46,20 @@ from metricflow_semantics.query.issues.filter_spec_resolver.invalid_where import
 from metricflow_semantics.query.issues.issues_base import (
     MetricFlowQueryResolutionIssueSet,
 )
+from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `_get_where_filters_at_metric_node`
+    MetricReadFilter,
+    all_read_filter_templates,
+    own_filter_templates,
+)
 from metricflow_semantics.toolkit.mf_logging.lazy_formattable import LazyFormat
 from metricflow_semantics.toolkit.performance_helpers import mf_log_duration
 from typing_extensions import override
 
 from metricflow_semantic_interfaces.call_parameter_sets import JinjaCallParameterSets, MetricCallParameterSet
-from metricflow_semantic_interfaces.implementations.filters.where_filter import PydanticWhereFilterIntersection
+from metricflow_semantic_interfaces.implementations.filters.where_filter import (
+    PydanticWhereFilter,
+    PydanticWhereFilterIntersection,
+)
 from metricflow_semantic_interfaces.protocols import WhereFilter
 from metricflow_semantic_interfaces.references import EntityReference
 
@@ -75,10 +84,13 @@ class WhereFilterSpecResolver:
         manifest_lookup: SemanticManifestLookup,
         resolution_dag: GroupByItemResolutionDag,
         spec_pattern_factory: WhereFilterPatternFactory,
+        metric_read_filters: Sequence[MetricReadFilter] = (),
     ) -> None:
         self._manifest_lookup = manifest_lookup
         self._resolution_dag = resolution_dag
         self.spec_pattern_factory = spec_pattern_factory
+        # FORK: the request's filter entries on single metric reads, resolved with the metrics they filter.
+        self._metric_read_filters = tuple(metric_read_filters)
 
     @mf_log_duration()
     def resolve_lookup(self) -> FilterSpecResolutionLookUp:
@@ -86,6 +98,7 @@ class WhereFilterSpecResolver:
         visitor = _ResolveWhereFilterSpecVisitor(
             manifest_lookup=self._manifest_lookup,
             spec_pattern_factory=self.spec_pattern_factory,
+            metric_read_filters=self._metric_read_filters,  # FORK: @see `__init__`
         )
         return self._resolution_dag.sink_node.accept(visitor)
 
@@ -99,11 +112,15 @@ class _ResolveWhereFilterSpecVisitor(GroupByItemResolutionNodeVisitor[FilterSpec
     """
 
     def __init__(
-        self, manifest_lookup: SemanticManifestLookup, spec_pattern_factory: WhereFilterPatternFactory
+        self,
+        manifest_lookup: SemanticManifestLookup,
+        spec_pattern_factory: WhereFilterPatternFactory,
+        metric_read_filters: Sequence[MetricReadFilter] = (),  # FORK: @see `_get_where_filters_at_metric_node`
     ) -> None:
         self._manifest_lookup = manifest_lookup
         self._path_from_start_node_tracker = DagTraversalPathTracker()
         self._spec_pattern_factory = spec_pattern_factory
+        self._metric_read_filters = tuple(metric_read_filters)
 
     @staticmethod
     def _dedupe_filter_call_parameter_sets(
@@ -318,6 +335,16 @@ class _ResolveWhereFilterSpecVisitor(GroupByItemResolutionNodeVisitor[FilterSpec
                 )
                 for input_metric_where_filter in child_metric_input.filter.where_filters:
                     where_filters_and_locations[input_metric_filter_location].add(input_metric_where_filter)
+
+        # FORK: the request's filter entries on this metric's reads. A read entry's templates resolve at the location
+        # a derived metric's YAML filter on this input uses, which is keyed by this metric alone: one resolution serves
+        # the entry under every parent and scope. An own entry's templates resolve with this metric's own filter.
+        metric_name = metric_node.metric_reference.element_name
+        read_filter_location = WhereFilterLocation.for_input_metric(input_metric_reference=metric_node.metric_reference)
+        for template in all_read_filter_templates(self._metric_read_filters, metric_name):
+            where_filters_and_locations[read_filter_location].add(PydanticWhereFilter(where_sql_template=template))
+        for template in own_filter_templates(self._metric_read_filters, metric_name):
+            where_filters_and_locations[metric_filter_location].add(PydanticWhereFilter(where_sql_template=template))
 
         return where_filters_and_locations
 

@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import datetime
@@ -26,6 +27,7 @@ from metricflow_semantics.query.group_by_item.group_by_item_resolver import Grou
 from metricflow_semantics.query.group_by_item.resolution_dag.dag import GroupByItemResolutionDag
 from metricflow_semantics.query.issues.issues_base import MetricFlowQueryResolutionIssueSet
 from metricflow_semantics.query.issues.parsing.string_input_parsing_issue import StringInputParsingIssue
+from metricflow_semantics.query.metric_read_filter import MetricReadFilter  # FORK: @see `parse_and_validate_query`
 from metricflow_semantics.query.query_resolution import InputToIssueSetMapping, InputToIssueSetMappingItem
 from metricflow_semantics.query.query_resolver import MetricFlowQueryResolver
 from metricflow_semantics.query.resolver_inputs.base_resolver_inputs import MetricFlowQueryResolverInput
@@ -401,10 +403,15 @@ class MetricFlowQueryParser:
         order_by: Optional[Sequence[OrderByQueryParameter]] = None,
         min_max_only: bool = False,
         apply_group_by: bool = True,
+        metric_read_filters: Sequence[MetricReadFilter] = (),
     ) -> ParseQueryResult:
         """Parse the query into spec objects, validating them in the process.
 
         e.g. make sure that the given metric is a valid metric name.
+
+        FORK: `metric_read_filters` are the request's filter entries on single metric reads (@see
+        `metric_read_filter.py`). Their templates are resolved here, as a derived metric's YAML input filter is, and
+        they are carried on the query spec.
         """
         if min_max_only and (metric_names or metrics):
             raise InvalidQueryException("Cannot use min_max_only param for queries with metrics.")
@@ -552,6 +559,7 @@ class MetricFlowQueryParser:
             filter_input=resolver_input_for_filter,
             min_max_only=resolver_input_for_min_max_only,
             apply_group_by=resolver_input_for_apply_group_by,
+            metric_read_filters=tuple(metric_read_filters),  # FORK: @see the docstring.
         )
 
         logger.debug(

@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -26,6 +27,10 @@ class MetricSpec(InstanceSpec):  # noqa: D101
     alias: Optional[str]
     offset_window: Optional[TimeWindow]
     offset_to_grain: Optional[TimeGranularity]
+    # FORK: the requested metric (its output name) this read is evaluated under, when a request's filter entry scoped
+    # to it filters this read or one below it (`metric_read_filter.py`). It is identity only, never SQL: it keeps such
+    # a read apart from the same read outside the scope, whose spec would otherwise be equal. None everywhere else.
+    scope: Optional[str] = None
 
     @staticmethod
     def create(  # noqa: D102
@@ -34,6 +39,7 @@ class MetricSpec(InstanceSpec):  # noqa: D101
         alias: Optional[str] = None,
         offset_window: Optional[TimeWindow] = None,
         offset_to_grain: Optional[TimeGranularity] = None,
+        scope: Optional[str] = None,  # FORK: @see `scope`
     ) -> MetricSpec:
         return MetricSpec(
             element_name=element_name,
@@ -41,6 +47,7 @@ class MetricSpec(InstanceSpec):  # noqa: D101
             alias=alias,
             offset_window=offset_window,
             offset_to_grain=offset_to_grain,
+            scope=scope,
         )
 
     @staticmethod
@@ -104,7 +111,10 @@ class MetricSpec(InstanceSpec):  # noqa: D101
     def without_offset(self) -> MetricSpec:
         """Represents the metric spec with any time offsets removed."""
         return MetricSpec.create(
-            element_name=self.element_name, where_filter_specs=self.where_filter_specs, alias=self.alias
+            element_name=self.element_name,
+            where_filter_specs=self.where_filter_specs,
+            alias=self.alias,
+            scope=self.scope,  # FORK: the scope is identity, kept by every copy (@see `scope`).
         )
 
     def with_alias(self, alias: Optional[str]) -> MetricSpec:
@@ -115,6 +125,7 @@ class MetricSpec(InstanceSpec):  # noqa: D101
             alias=alias,
             offset_window=self.offset_window,
             offset_to_grain=self.offset_to_grain,
+            scope=self.scope,  # FORK: @see `without_offset`
         )
 
     def without_filter_specs(self) -> MetricSpec:  # noqa: D102
@@ -123,6 +134,7 @@ class MetricSpec(InstanceSpec):  # noqa: D101
             alias=self.alias,
             offset_window=self.offset_window,
             offset_to_grain=self.offset_to_grain,
+            scope=self.scope,  # FORK: @see `without_offset`
         )
 
     @property
@@ -146,6 +158,18 @@ class MetricSpec(InstanceSpec):  # noqa: D101
             alias=self.alias,
             offset_window=self.offset_window,
             offset_to_grain=self.offset_to_grain,
+            scope=self.scope,  # FORK: @see `without_offset`
+        )
+
+    def with_scope(self, scope: Optional[str]) -> MetricSpec:
+        """FORK: this spec read under `scope` (@see `scope`)."""
+        return MetricSpec(
+            element_name=self.element_name,
+            where_filter_specs=self.where_filter_specs,
+            alias=self.alias,
+            offset_window=self.offset_window,
+            offset_to_grain=self.offset_to_grain,
+            scope=scope,
         )
 
     @cached_property
@@ -155,6 +179,7 @@ class MetricSpec(InstanceSpec):  # noqa: D101
             alias=self.alias,
             offset_window=self.offset_window,
             offset_to_grain=self.offset_to_grain,
+            scope=self.scope,  # FORK: two reads apart only by scope are never one query (@see `scope`).
         )
 
 
@@ -170,3 +195,4 @@ class MetricModifier:
     alias: Optional[str]
     offset_window: Optional[TimeWindow]
     offset_to_grain: Optional[TimeGranularity]
+    scope: Optional[str] = None  # FORK: @see `MetricSpec.scope`

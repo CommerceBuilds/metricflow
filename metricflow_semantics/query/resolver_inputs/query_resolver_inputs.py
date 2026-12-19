@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 """Contains input classes for the query resolver.
 
 The naming of these classes is a little odd as they have the "For.." suffix. But using the "*ResolverInput" leads to
@@ -16,6 +17,7 @@ from metricflow_semantics.protocols.query_parameter import (
     OrderByQueryParameter,
 )
 from metricflow_semantics.query.group_by_item.resolution_path import MetricFlowQueryResolutionPath
+from metricflow_semantics.query.metric_read_filter import MetricReadFilter  # FORK: @see `ResolverInputForQuery`
 from metricflow_semantics.query.resolver_inputs.base_resolver_inputs import (
     InputPatternDescription,
     MetricFlowQueryResolverInput,
@@ -214,6 +216,9 @@ class ResolverInputForQuery(MetricFlowQueryResolverInput):
     limit_input: ResolverInputForLimit
     min_max_only: ResolverInputForMinMaxOnly
     apply_group_by: ResolverInputForApplyGroupBy
+    # FORK: the request's filter entries on single metric reads (@see `metric_read_filter.py`). Empty for a request
+    # without any, which then resolves exactly as upstream's does.
+    metric_read_filters: Tuple[MetricReadFilter, ...] = ()
 
     @property
     @override

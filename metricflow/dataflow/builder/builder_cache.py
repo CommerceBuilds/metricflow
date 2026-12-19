@@ -1,9 +1,11 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
+from metricflow_semantics.query.metric_read_filter import MetricReadFilter  # FORK: @see `DataflowPlanOptionSet`
 from metricflow_semantics.specs.instance_spec import LinkableInstanceSpec
 from metricflow_semantics.specs.linkable_spec_set import LinkableSpecSet
 from metricflow_semantics.specs.metric_spec import MetricSpec
@@ -27,12 +29,16 @@ class DataflowPlanOptionSet:
 
     optimizations: frozenset[DataflowPlanOptimization]
     output_group_by_metric_instances: bool
+    # FORK: the request's filter entries on single metric reads (@see `metric_read_filter.py`). The plan's simple-metric
+    # reads take their own-filter entries from here.
+    metric_read_filters: tuple[MetricReadFilter, ...] = ()
 
     def with_output_group_by_metric_instances(self, output_group_by_metric_instances: bool) -> DataflowPlanOptionSet:
         """Return a copy with an updated `output_group_by_metric_instances` value."""
         return DataflowPlanOptionSet(
             optimizations=self.optimizations,
             output_group_by_metric_instances=output_group_by_metric_instances,
+            metric_read_filters=self.metric_read_filters,  # FORK: @see `metric_read_filters`
         )
 
 
