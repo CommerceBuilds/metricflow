@@ -669,11 +669,17 @@ def test_ordering_by_a_bare_name_with_two_aliased_readings_is_refused(base_engin
             MetricReadFilter.create("sales", [_STORE]),
             "as an input of the cumulative or conversion metric 'sales_to_date'",
         ),
-        # An own entry on a metric read only as a conversion input.
+        # An own entry on a metric read as a conversion input, alone or beside a read that takes it.
         (
             ("units_to_sales",),
             MetricReadFilter.create("sales", [_STORE], own=True),
-            "the own-filter entry on metric 'sales' reaches metric 'sales' only as the conversion input of"
+            "the own-filter entry on metric 'sales' reaches metric 'sales' as the conversion input of"
+            " 'units_to_sales', where its filter cannot be resolved",
+        ),
+        (
+            ("units_to_sales", "sales"),
+            MetricReadFilter.create("sales", [_STORE], own=True),
+            "the own-filter entry on metric 'sales' reaches metric 'sales' as the conversion input of"
             " 'units_to_sales', where its filter cannot be resolved",
         ),
     ),
@@ -685,6 +691,7 @@ def test_ordering_by_a_bare_name_with_two_aliased_readings_is_refused(base_engin
         "conversion_base_input",
         "cumulative_input_beside_a_planned_read",
         "own_on_conversion_input_only",
+        "own_on_conversion_input_beside_a_planned_read",
     ),
 )
 def test_an_entry_that_reaches_no_read_it_applies_to_is_refused_by_name(
@@ -692,8 +699,8 @@ def test_an_entry_that_reaches_no_read_it_applies_to_is_refused_by_name(
 ) -> None:
     """Findings 3 to 5 of the review: one walk over the request's reads refuses, naming the entry and its metric.
 
-    Each was accepted before and filtered nothing, or, for an own entry read only as a conversion input, raised a
-    `RuntimeError` while the plan was built.
+    Each was accepted before and filtered nothing, or, for an own entry read as a conversion input, raised a
+    `RuntimeError` while the plan was built: with the metric read only there, or beside a read that takes the entry.
     """
     with pytest.raises(InvalidQueryException) as raised:
         _sql(base_engine, _metrics(*metric_names), ["metric_time__day"], _ALL, [entry])
@@ -715,3 +722,27 @@ def test_an_own_entry_on_a_metric_read_as_a_group_by_metric_is_refused(base_engi
             "the own-filter entry on metric 'units' reaches metric 'units' read as, or inside, a group-by metric"
             in str(raised.value)
         )
+
+
+def test_an_own_entry_on_a_metric_read_inside_a_nested_group_by_metric_is_refused() -> None:
+    """`units` with an own entry, read in a group-by metric that another group-by metric's own filter names.
+
+    `sales_vs_ly` carries the YAML filter `{{ Metric('units', group_by=['ticket_id']) }} >= 2`, and the request filters
+    on `{{ Metric('sales_vs_ly', group_by=['ticket_id']) }}`. The `sales_vs_ly` subquery is parsed on its own, so the
+    `units` subquery its filter plans is not among the request's group-by metrics. The walk finds it in that filter:
+    the entry is refused, where it was accepted and left those `units` reads unfiltered, unlike the manifest copy.
+    """
+    manifest = copy.deepcopy(_manifest())
+    sales_vs_ly = next(metric for metric in manifest.metrics if metric.name == "sales_vs_ly")
+    sales_vs_ly.filter = PydanticWhereFilterIntersection(
+        where_filters=[PydanticWhereFilter(where_sql_template="{{ Metric('units', group_by=['ticket_id']) }} >= 2")]
+    )
+    where = ("{{ Metric('sales_vs_ly', group_by=['ticket_id']) }} > -100",)
+    entry = MetricReadFilter.create("units", [_STORE], own=True)
+
+    with pytest.raises(InvalidQueryException) as raised:
+        _sql(_engine(manifest), _metrics("units"), ["ticket_id__region"], _ALL, [entry], where)
+    assert (
+        "the own-filter entry on metric 'units' reaches metric 'units' read as, or inside, a group-by metric"
+        in str(raised.value)
+    )

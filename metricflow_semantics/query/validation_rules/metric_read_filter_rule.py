@@ -14,10 +14,10 @@ and then, by one walk over every read the request makes (`_reads`), when:
 * it reaches no read: no read of its metric in the request matches its parent and scope;
 * it is a read entry reaching a read of its metric as a cumulative or conversion metric's input, where the planner
   applies no read entry;
-* it is an own entry whose metric is read only as a conversion metric's conversion input, which the resolution DAG
-  does not hold, so its filter could never be resolved;
-* it reaches a read inside a metric read as a group-by metric (in a group-by item or a filter), whose subquery is
-  planned without the request's entries.
+* it is an own entry whose metric is read as a conversion metric's conversion input, which the resolution DAG does
+  not hold and whose read never takes an own filter, wherever else the metric is read;
+* it reaches a read inside a metric read as a group-by metric (in a group-by item or a filter, or in a filter of a
+  metric read inside another group-by metric), whose subquery is planned without the request's entries.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import FrozenSet, List, Optional, Sequence, Set
 
 from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifestLookup
+from metricflow_semantics.model.semantics.metric_lookup import MetricLookup
 from metricflow_semantics.query.group_by_item.resolution_path import MetricFlowQueryResolutionPath
 from metricflow_semantics.query.issues.issues_base import MetricFlowQueryResolutionIssueSet
 from metricflow_semantics.query.issues.parsing.invalid_metric_read_filter import InvalidMetricReadFilterIssue
@@ -36,7 +37,7 @@ from metricflow_semantics.query.resolver_inputs.query_resolver_inputs import Res
 from metricflow_semantics.query.validation_rules.base_validation_rule import PostResolutionQueryValidationRule
 from typing_extensions import override
 
-from metricflow_semantic_interfaces.protocols import WhereFilterIntersection
+from metricflow_semantic_interfaces.protocols import Metric, WhereFilterIntersection
 from metricflow_semantic_interfaces.references import MetricReference
 from metricflow_semantic_interfaces.type_enums import MetricType
 
@@ -176,10 +177,26 @@ class MetricReadFilterValidationRule(PostResolutionQueryValidationRule):
         A requested metric is read under its output name as its scope, and its inputs under the same scope, down
         through derived and ratio metrics. A cumulative or conversion metric's inputs are read where no read entry
         applies. A group-by metric's subquery is planned without the request's entries, so it is walked without a
-        scope and every read in it is marked as such.
+        scope and every read in it is marked as such. That subquery is parsed on its own, so the group-by metrics its
+        metrics' own and input filters name are not among the request's: they are found here, and walked the same way.
         """
         reads: Set[_Read] = set()
         metric_lookup = self._manifest_lookup.metric_lookup
+        custom_granularity_names = self._manifest_lookup.semantic_model_lookup.custom_granularity_names
+
+        def group_by_metrics_in_filters(metric: Metric) -> List[str]:
+            """The metrics named as group-by metrics in a metric's own filter and its inputs' filters."""
+            filters = [metric.filter] + [
+                metric_input.filter
+                for metric_input in MetricLookup.metric_inputs(metric, include_conversion_metric_input=True)
+            ]
+            return [
+                metric_call.metric_reference.element_name
+                for filter_intersection in filters
+                if filter_intersection is not None
+                for where_filter in filter_intersection.where_filters
+                for metric_call in where_filter.call_parameter_sets(custom_granularity_names).metric_call_parameter_sets
+            ]
 
         def walk(metric_name: str, parent: Optional[str], scope: Optional[str], kind: str) -> None:
             read = _Read(metric=metric_name, parent=parent, scope=scope, kind=kind)
@@ -188,6 +205,9 @@ class MetricReadFilterValidationRule(PostResolutionQueryValidationRule):
             reads.add(read)
             metric = metric_lookup.get_metric(MetricReference(element_name=metric_name))
             in_group_by_metric = kind == _IN_GROUP_BY_METRIC
+            if in_group_by_metric:
+                for group_by_metric_name in group_by_metrics_in_filters(metric):
+                    walk(group_by_metric_name, None, None, _IN_GROUP_BY_METRIC)
             if metric.type in (MetricType.DERIVED, MetricType.RATIO):
                 for input_metric in metric.input_metrics:
                     walk(input_metric.name, metric_name, scope, kind)
@@ -248,10 +268,11 @@ class MetricReadFilterValidationRule(PostResolutionQueryValidationRule):
                 " takes no filter entry"
             )
         if metric_read_filter.own:
-            if all(read.kind == _CONVERSION_METRIC_INPUT for read in matched):
-                parents = sorted({read.parent for read in matched if read.parent is not None})
+            conversion_inputs = [read for read in matched if read.kind == _CONVERSION_METRIC_INPUT]
+            if len(conversion_inputs) > 0:
+                parents = sorted({read.parent for read in conversion_inputs if read.parent is not None})
                 return (
-                    f"{entry} reaches metric {metric_name!r} only as the conversion input of {_names(parents)},"
+                    f"{entry} reaches metric {metric_name!r} as the conversion input of {_names(parents)},"
                     " where its filter cannot be resolved"
                 )
             return None
