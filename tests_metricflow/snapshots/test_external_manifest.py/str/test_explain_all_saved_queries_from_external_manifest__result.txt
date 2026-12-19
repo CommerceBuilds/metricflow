@@ -3,7 +3,7 @@ test_filename: test_external_manifest.py
 docstring:
   Test generated SQL for all saved queries in a JSON-serialized manifest.
 ---
-query_95e26474:
+query_12c33f54:
   status: PASS
   explain_sql:
     -- Constrain Output with WHERE
@@ -51,7 +51,38 @@ query_95e26474:
       metric_time__day
       , listing__capacity_latest
 
-query_ab068517:
+query_280d6325:
+  status: PASS
+  explain_sql:
+    -- Join Self Over Time Range
+    -- Select: ['__revenue', 'metric_time__day']
+    -- Select: ['__revenue', 'metric_time__day']
+    -- Aggregate Inputs for Simple Metrics
+    -- Compute Metrics via Expressions
+    -- Compute Metrics via Expressions
+    -- Write to DataTable
+    SELECT
+      subq_3.ds AS metric_time__day
+      , SUM(subq_1.__revenue) AS trailing_2_months_revenue
+    FROM simple_semantic_manifest.time_spine subq_3
+    INNER JOIN (
+      -- Read Elements From Semantic Model 'revenue'
+      -- Metric Time Dimension 'ds'
+      SELECT
+        DATE_TRUNC('day', CAST('2020-01-01' AS TIMESTAMP)) AS metric_time__day
+        , 1 AS __revenue
+      FROM simple_semantic_manifest.dummy_table revenue_src_10000
+    ) subq_1
+    ON
+      (
+        subq_1.metric_time__day <= subq_3.ds
+      ) AND (
+        subq_1.metric_time__day > subq_3.ds - INTERVAL 2 month
+      )
+    GROUP BY
+      subq_3.ds
+
+query_314d5837:
   status: PASS
   explain_sql:
     -- Combine Aggregated Outputs
@@ -137,7 +168,7 @@ query_ab068517:
     ORDER BY metric_time__day DESC, listing__capacity_latest, bookings DESC, views
     LIMIT 10
 
-query_b9044f9f:
+query_8009ae11:
   status: PASS
   explain_sql:
     -- Join Standard Outputs
@@ -159,7 +190,7 @@ query_b9044f9f:
       DATE_TRUNC('month', time_spine_src_10006.ds)
       , subq_0.listing__capacity_latest
 
-query_d7540401:
+query_862a371c:
   status: PASS
   explain_sql:
     -- Combine Aggregated Outputs
@@ -280,34 +311,3 @@ query_d7540401:
       COALESCE(cm_3_cte.listing__capacity_latest, cm_4_cte.listing__capacity_latest) = subq_23.listing__capacity_latest
     GROUP BY
       COALESCE(cm_3_cte.listing__capacity_latest, cm_4_cte.listing__capacity_latest, subq_23.listing__capacity_latest)
-
-query_e6b38834:
-  status: PASS
-  explain_sql:
-    -- Join Self Over Time Range
-    -- Select: ['__revenue', 'metric_time__day']
-    -- Select: ['__revenue', 'metric_time__day']
-    -- Aggregate Inputs for Simple Metrics
-    -- Compute Metrics via Expressions
-    -- Compute Metrics via Expressions
-    -- Write to DataTable
-    SELECT
-      subq_3.ds AS metric_time__day
-      , SUM(subq_1.__revenue) AS trailing_2_months_revenue
-    FROM simple_semantic_manifest.time_spine subq_3
-    INNER JOIN (
-      -- Read Elements From Semantic Model 'revenue'
-      -- Metric Time Dimension 'ds'
-      SELECT
-        DATE_TRUNC('day', CAST('2020-01-01' AS TIMESTAMP)) AS metric_time__day
-        , 1 AS __revenue
-      FROM simple_semantic_manifest.dummy_table revenue_src_10000
-    ) subq_1
-    ON
-      (
-        subq_1.metric_time__day <= subq_3.ds
-      ) AND (
-        subq_1.metric_time__day > subq_3.ds - INTERVAL 2 month
-      )
-    GROUP BY
-      subq_3.ds

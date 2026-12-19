@@ -3,7 +3,7 @@ test_filename: test_internal_manifest.py
 docstring:
   Test SQL generated for all saved queries in the manifest.
 ---
-query_95e26474:
+query_12c33f54:
   status: PASS
   explain_sql:
     -- Constrain Output with WHERE
@@ -44,7 +44,32 @@ query_95e26474:
       metric_time__day
       , listing__capacity_latest
 
-query_ab068517:
+query_280d6325:
+  status: PASS
+  explain_sql:
+    -- Join Self Over Time Range
+    -- Select: ['__revenue', 'metric_time__day']
+    -- Select: ['__revenue', 'metric_time__day']
+    -- Aggregate Inputs for Simple Metrics
+    -- Compute Metrics via Expressions
+    -- Compute Metrics via Expressions
+    -- Write to DataTable
+    SELECT
+      subq_3.ds AS metric_time__day
+      , SUM(revenue_src_10000.revenue) AS trailing_2_months_revenue
+    FROM default_schema.mf_time_spine subq_3
+    INNER JOIN
+      default_schema.fct_revenue revenue_src_10000
+    ON
+      (
+        DATE_TRUNC('day', revenue_src_10000.created_at) <= subq_3.ds
+      ) AND (
+        DATE_TRUNC('day', revenue_src_10000.created_at) > subq_3.ds - INTERVAL 2 month
+      )
+    GROUP BY
+      subq_3.ds
+
+query_314d5837:
   status: PASS
   explain_sql:
     -- Combine Aggregated Outputs
@@ -130,7 +155,7 @@ query_ab068517:
     ORDER BY metric_time__day DESC, listing__capacity_latest, bookings DESC, views
     LIMIT 10
 
-query_b9044f9f:
+query_8009ae11:
   status: PASS
   explain_sql:
     -- Join Standard Outputs
@@ -147,7 +172,7 @@ query_b9044f9f:
       DATE_TRUNC('month', time_spine_src_10006.ds)
       , listings_latest_src_10000.capacity
 
-query_d7540401:
+query_862a371c:
   status: PASS
   explain_sql:
     -- Combine Aggregated Outputs
@@ -260,28 +285,3 @@ query_d7540401:
       COALESCE(cm_3_cte.listing__capacity_latest, cm_4_cte.listing__capacity_latest) = subq_23.listing__capacity_latest
     GROUP BY
       COALESCE(cm_3_cte.listing__capacity_latest, cm_4_cte.listing__capacity_latest, subq_23.listing__capacity_latest)
-
-query_e6b38834:
-  status: PASS
-  explain_sql:
-    -- Join Self Over Time Range
-    -- Select: ['__revenue', 'metric_time__day']
-    -- Select: ['__revenue', 'metric_time__day']
-    -- Aggregate Inputs for Simple Metrics
-    -- Compute Metrics via Expressions
-    -- Compute Metrics via Expressions
-    -- Write to DataTable
-    SELECT
-      subq_3.ds AS metric_time__day
-      , SUM(revenue_src_10000.revenue) AS trailing_2_months_revenue
-    FROM default_schema.mf_time_spine subq_3
-    INNER JOIN
-      default_schema.fct_revenue revenue_src_10000
-    ON
-      (
-        DATE_TRUNC('day', revenue_src_10000.created_at) <= subq_3.ds
-      ) AND (
-        DATE_TRUNC('day', revenue_src_10000.created_at) > subq_3.ds - INTERVAL 2 month
-      )
-    GROUP BY
-      subq_3.ds
