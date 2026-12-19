@@ -17,7 +17,10 @@ from metricflow_semantics.protocols.query_parameter import (
     OrderByQueryParameter,
 )
 from metricflow_semantics.query.group_by_item.resolution_path import MetricFlowQueryResolutionPath
-from metricflow_semantics.query.metric_read_filter import MetricReadFilter  # FORK: @see `ResolverInputForQuery`
+from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `ResolverInputForQuery`
+    MetricReadFilter,
+    MetricReadOn,
+)
 from metricflow_semantics.query.resolver_inputs.base_resolver_inputs import (
     InputPatternDescription,
     MetricFlowQueryResolverInput,
@@ -219,6 +222,13 @@ class ResolverInputForQuery(MetricFlowQueryResolverInput):
     # FORK: the request's filter entries on single metric reads (@see `metric_read_filter.py`). Empty for a request
     # without any, which then resolves exactly as upstream's does.
     metric_read_filters: Tuple[MetricReadFilter, ...] = ()
+    # FORK: its read-on entries (@see `MetricReadOn`). Empty for a request without any.
+    metric_read_ons: Tuple[MetricReadOn, ...] = ()
+
+    @property
+    def reads_by_entry(self) -> bool:
+        """FORK: whether the request carries filter or read-on entries, so an alias may name a reading of its own."""
+        return len(self.metric_read_filters) > 0 or len(self.metric_read_ons) > 0
 
     @property
     @override

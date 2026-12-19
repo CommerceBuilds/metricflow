@@ -30,7 +30,10 @@ from metricflow_semantics.protocols.query_parameter import (
     MetricQueryParameter,
     OrderByQueryParameter,
 )
-from metricflow_semantics.query.metric_read_filter import MetricReadFilter  # FORK: @see `MetricFlowQueryRequest`
+from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `MetricFlowQueryRequest`
+    MetricReadFilter,
+    MetricReadOn,
+)
 from metricflow_semantics.query.query_parser import MetricFlowQueryParser
 from metricflow_semantics.specs.column_assoc import ColumnAssociationResolver
 from metricflow_semantics.specs.dunder_column_association_resolver import DunderColumnAssociationResolver
@@ -164,6 +167,9 @@ class MetricFlowQueryRequest:
     metric_read_filters: FORK: filter entries, each on a read of one metric, limited to it as one parent's input and to
     one requested metric, or onto a simple metric's own filter (@see `metric_read_filter.py`). Needs the passthrough
     planner (`DataflowPlanOptimization.PASSTHROUGH_METRIC_EVALUATION`); refused with a saved query.
+    metric_read_ons: FORK: read-on entries, each reading a metric, or one input of one parent named by its alias, under
+    one requested metric, on another time dimension of its fact (@see `metric_read_filter.MetricReadOn`). Needs the
+    passthrough planner too; refused with a saved query.
     """
 
     request_id: MetricFlowRequestId
@@ -185,6 +191,7 @@ class MetricFlowQueryRequest:
     query_type: MetricFlowQueryType
     output_column_order_mode: OutputColumnOrderMode
     metric_read_filters: tuple[MetricReadFilter, ...] = ()  # FORK: @see the docstring.
+    metric_read_ons: tuple[MetricReadOn, ...] = ()  # FORK: @see the docstring.
 
     @staticmethod
     def create(  # noqa: D102
@@ -207,6 +214,7 @@ class MetricFlowQueryRequest:
         apply_group_by: bool = True,
         output_column_order_mode: Optional[OutputColumnOrderMode] = None,
         metric_read_filters: Sequence[MetricReadFilter] = (),  # FORK: @see the class docstring.
+        metric_read_ons: Sequence[MetricReadOn] = (),  # FORK: @see the class docstring.
     ) -> MetricFlowQueryRequest:
         return MetricFlowQueryRequest(
             request_id=MetricFlowRequestId(mf_rid=f"{mf_random_id()}") if request_id is None else request_id,
@@ -234,6 +242,7 @@ class MetricFlowQueryRequest:
             if output_column_order_mode is not None
             else OutputColumnOrderMode.LEGACY_TYPE_GROUPED,
             metric_read_filters=tuple(metric_read_filters),
+            metric_read_ons=tuple(metric_read_ons),
         )
 
     def with_request_id(self, request_id: MetricFlowRequestId) -> MetricFlowQueryRequest:  # noqa: D102
@@ -257,6 +266,7 @@ class MetricFlowQueryRequest:
             query_type=self.query_type,
             output_column_order_mode=self.output_column_order_mode,
             metric_read_filters=self.metric_read_filters,  # FORK: @see the class docstring.
+            metric_read_ons=self.metric_read_ons,  # FORK: @see the class docstring.
         )
 
 
@@ -508,6 +518,11 @@ class MetricFlowEngine(AbstractMetricFlowEngine):
             semantic_manifest_lookup=self._semantic_manifest_lookup,
         )
         node_output_resolver.cache_output_data_sets(source_node_set.all_nodes)
+        # FORK: the read-on nodes' data sets too, at start, so no request pays for resolving one
+        # (@see `SourceNodeSet.read_on_source_nodes`).
+        node_output_resolver.cache_output_data_sets(
+            tuple(node for nodes in source_node_set.read_on_source_nodes.values() for node in nodes)
+        )
 
         self._dataflow_plan_builder_cache = DataflowPlanBuilderCache()
         self._dataflow_plan_builder = DataflowPlanBuilder(
@@ -580,6 +595,9 @@ class MetricFlowEngine(AbstractMetricFlowEngine):
             # FORK: a filter entry names its reads by the request's metrics, which a saved query does not list here.
             if mf_query_request.metric_read_filters:
                 raise InvalidQueryException("Metric read filters can't be specified with a saved query.")
+            # FORK: so does a read-on entry, by the same names.
+            if mf_query_request.metric_read_ons:
+                raise InvalidQueryException("Metric read-on entries can't be specified with a saved query.")
             query_spec = self._query_parser.parse_and_validate_saved_query(
                 saved_query_parameter=SavedQueryParameter(mf_query_request.saved_query_name),
                 where_filters=(
@@ -612,6 +630,7 @@ class MetricFlowEngine(AbstractMetricFlowEngine):
                 min_max_only=mf_query_request.min_max_only,
                 apply_group_by=mf_query_request.apply_group_by,
                 metric_read_filters=mf_query_request.metric_read_filters,  # FORK: @see `MetricFlowQueryRequest`
+                metric_read_ons=mf_query_request.metric_read_ons,  # FORK: @see `MetricFlowQueryRequest`
             ).query_spec
         logger.debug(LazyFormat("Parsed query", query_spec=query_spec))
 

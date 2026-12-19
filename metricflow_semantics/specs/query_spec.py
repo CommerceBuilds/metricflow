@@ -10,7 +10,10 @@ from metricflow_semantics.filters.time_constraint import TimeRangeConstraint
 from metricflow_semantics.query.group_by_item.filter_spec_resolution.filter_spec_lookup import (
     FilterSpecResolutionLookUp,
 )
-from metricflow_semantics.query.metric_read_filter import MetricReadFilter  # FORK: @see `metric_read_filters`
+from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `metric_read_filters`
+    MetricReadFilter,
+    MetricReadOn,
+)
 from metricflow_semantics.specs.dimension_spec import DimensionSpec
 from metricflow_semantics.specs.entity_spec import EntitySpec
 from metricflow_semantics.specs.group_by_metric_spec import GroupByMetricSpec
@@ -78,6 +81,8 @@ class MetricFlowQuerySpec(SerializableDataclass):
     # FORK: the request's filter entries on single metric reads, carried to the dataflow plan builder and its
     # metric-evaluation planner (@see `metric_read_filter.py`). Empty for a request without any.
     metric_read_filters: Tuple[MetricReadFilter, ...] = ()
+    # FORK: its read-on entries (@see `MetricReadOn`), carried to the metric-evaluation planner. Empty without any.
+    metric_read_ons: Tuple[MetricReadOn, ...] = ()
 
     @property
     def linkable_specs(self) -> LinkableSpecSet:  # noqa: D102
@@ -105,4 +110,5 @@ class MetricFlowQuerySpec(SerializableDataclass):
             apply_group_by=self.apply_group_by,
             input_spec_order=self.input_spec_order,
             metric_read_filters=self.metric_read_filters,  # FORK: @see `metric_read_filters`
+            metric_read_ons=self.metric_read_ons,  # FORK: @see `metric_read_ons`
         )

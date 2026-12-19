@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 from collections import defaultdict
@@ -30,7 +31,12 @@ class SimpleMetricInputSpecProperties:
     @staticmethod
     def create_from_simple_metric_inputs(  # noqa: D102
         simple_metric_inputs: Sequence[SimpleMetricInput],
+        read_on: Optional[str] = None,
     ) -> SimpleMetricInputSpecProperties:
+        """FORK: `read_on` is the time dimension the inputs are read on, when not their own: each spec carries it.
+
+        The inputs then name it as their aggregation time dimension (@see `SimpleMetricInputSpec.read_on`).
+        """
         if len(simple_metric_inputs) == 0:
             raise ValueError("No simple-metric inputs provided")
 
@@ -51,6 +57,7 @@ class SimpleMetricInputSpecProperties:
             simple_metric_input_specs=tuple(
                 SimpleMetricInputSpec(
                     element_name=simple_metric_input.name,
+                    read_on=read_on,  # FORK: @see the docstring.
                 )
                 for simple_metric_input in simple_metric_inputs
             ),

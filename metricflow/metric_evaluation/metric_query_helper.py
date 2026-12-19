@@ -1,8 +1,10 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import itertools
 import logging
 from collections.abc import Iterable
+from typing import Optional
 
 from metricflow_semantics.model.semantics.metric_lookup import MetricLookup
 from metricflow_semantics.specs.instance_spec import LinkableInstanceSpec
@@ -67,16 +69,23 @@ class MetricQueryHelper:
         return required_group_by_specs
 
     def split_filters_by_aggregation_time_dimension_references(
-        self, metric_reference: MetricReference, filter_specs: Iterable[WhereFilterSpec]
+        self,
+        metric_reference: MetricReference,
+        filter_specs: Iterable[WhereFilterSpec],
+        read_on: Optional[str] = None,
     ) -> AggregationTimeDimensionFilterSplit:
         """Split filters by whether they reference aggregation time dimensions.
 
         The main use case is to figure out how different filters should be applied when a time-spine join is used for
         a time-offset metric.
+
+        FORK: `read_on` is the time dimension the simple metric is read on instead of its own (`MetricSpec.read_on`):
+        the split is then by that dimension, as for a manifest copy of the metric aggregating on it, and a filter on
+        the metric's own day filters the fact.
         """
         agg_time_dimension_specs: OrderedSet[
             LinkableInstanceSpec
-        ] = self._metric_lookup.get_aggregation_time_dimension_specs(metric_reference)
+        ] = self._metric_lookup.get_aggregation_time_dimension_specs(metric_reference, read_on=read_on)
 
         filters_with_mixed_references: list[WhereFilterSpec] = []
         filters_with_only_agg_time_dimension_references: list[WhereFilterSpec] = []

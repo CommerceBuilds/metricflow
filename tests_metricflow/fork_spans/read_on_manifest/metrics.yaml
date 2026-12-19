@@ -1,0 +1,144 @@
+---
+metric:
+  name: sales
+  description: "FORK: a plain metric on the line's own day."
+  type: SIMPLE
+  type_params:
+    measure: line_sales
+---
+metric:
+  name: units
+  description: "FORK: a plain metric on the line's own day."
+  type: SIMPLE
+  type_params:
+    measure: line_units
+---
+metric:
+  name: tickets_ly
+  description: "FORK: a metric that aggregates on `ly_for_date` already, as a last-year twin does."
+  type: SIMPLE
+  type_params:
+    measure: line_tickets_ly
+---
+metric:
+  name: sales_filled
+  description: "FORK: `sales` joined to the time spine and filled, so a filter on its time goes to the spine."
+  type: SIMPLE
+  type_params:
+    measure:
+      name: line_sales
+      join_to_timespine: true
+      fill_nulls_with: 0
+---
+metric:
+  name: sales_per_unit
+  description: "FORK: a ratio over two simple metrics."
+  type: ratio
+  type_params:
+    numerator:
+      name: sales
+    denominator:
+      name: units
+---
+metric:
+  name: sales_and_units
+  description: "FORK: a derived metric over two simple metrics."
+  type: DERIVED
+  type_params:
+    expr: sales + units
+    metrics:
+      - name: sales
+      - name: units
+---
+metric:
+  name: sales_vs_basis
+  description: "FORK: a change member: `sales` read twice, under the aliases `current` and `basis`."
+  type: DERIVED
+  type_params:
+    expr: current - basis
+    metrics:
+      - name: sales
+        alias: current
+      - name: sales
+        alias: basis
+---
+metric:
+  name: sales_vs_basis_pct
+  description: "FORK: the % change member over the same two readings."
+  type: DERIVED
+  type_params:
+    expr: case when basis = 0 then null else (current - basis) * 100.0 / basis end
+    metrics:
+      - name: sales
+        alias: current
+      - name: sales
+        alias: basis
+---
+metric:
+  name: sales_growth
+  description: "FORK: a derived metric over the change member, so a read-on entry can name a read two levels down."
+  type: DERIVED
+  type_params:
+    expr: sales_vs_basis + 0
+    metrics:
+      - name: sales_vs_basis
+---
+metric:
+  name: sales_week_ago
+  description: "FORK: an input read at an offset, which no read-on entry reads on another date."
+  type: DERIVED
+  type_params:
+    expr: sales_prior
+    metrics:
+      - name: sales
+        alias: sales_prior
+        offset_window: 7 days
+---
+metric:
+  name: sales_to_date
+  description: "FORK: a cumulative metric, never read on another date."
+  type: cumulative
+  type_params:
+    measure: line_sales
+---
+metric:
+  name: units_to_sales
+  description: "FORK: a conversion metric, never read on another date."
+  type: conversion
+  type_params:
+    conversion_type_params:
+      base_measure: line_units
+      conversion_measure: line_sales
+      entity: line
+      calculation: conversions
+---
+metric:
+  name: visits
+  description: "FORK: a metric on a fact that declares no `ly_for_date`."
+  type: SIMPLE
+  type_params:
+    measure: visit_count
+---
+metric:
+  name: stock
+  description: "FORK: a metric on a span model."
+  type: SIMPLE
+  type_params:
+    measure: stock_units
+---
+metric:
+  name: last_units
+  description: "FORK: a semi-additive metric: the units on the latest `ds` in each group, as a balance is read."
+  type: SIMPLE
+  type_params:
+    measure: line_last_units
+---
+metric:
+  name: sales_per_stock
+  description: "FORK: a derived metric over `sales` and the span metric `stock`, both on their fact's `ds`."
+  type: DERIVED
+  type_params:
+    expr: sales / NULLIF(stock, 0)
+    metrics:
+      - name: sales
+      - name: stock

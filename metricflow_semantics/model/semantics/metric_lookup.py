@@ -1,8 +1,9 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import logging
 from functools import cached_property
-from typing import Dict, Final, Iterable, Sequence
+from typing import Dict, Final, Iterable, Optional, Sequence, Tuple
 
 from metricflow_semantics.errors.error_classes import (
     DuplicateMetricError,
@@ -78,6 +79,10 @@ class MetricLookup:
         ] = ResultCache()
         self._result_cache_for_aggregation_time_dimension_specs: ResultCache[
             str, FrozenOrderedSet[TimeDimensionSpec]
+        ] = ResultCache()
+        # FORK: by (simple metric, the time dimension it is read on) (@see `get_aggregation_time_dimension_specs`).
+        self._result_cache_for_read_on_aggregation_time_dimension_specs: ResultCache[
+            Tuple[str, str], FrozenOrderedSet[TimeDimensionSpec]
         ] = ResultCache()
         self._result_cache_for_derived_from_semantic_models: ResultCache[
             MetricReference, FrozenOrderedSet[SemanticModelReference]
@@ -253,8 +258,17 @@ class MetricLookup:
 
         return metric_inputs
 
-    def get_aggregation_time_dimension_specs(self, metric_reference: MetricReference) -> OrderedSet[TimeDimensionSpec]:
-        """Return the time dimension specs that are used for aggregating the simple metric."""
+    def get_aggregation_time_dimension_specs(
+        self, metric_reference: MetricReference, read_on: Optional[str] = None
+    ) -> OrderedSet[TimeDimensionSpec]:
+        """Return the time dimension specs that are used for aggregating the simple metric.
+
+        FORK: `read_on` is a time dimension of the simple metric's fact it is read on instead of its own
+        (`MetricSpec.read_on`): the specs are then that dimension's and `metric_time`'s, as for a manifest copy of the
+        metric aggregating on it. None, as upstream.
+        """
+        if read_on is not None:
+            return self._read_on_aggregation_time_dimension_specs(metric_reference, read_on)
         metric_name = metric_reference.element_name
         cache_key = metric_name
         result = self._result_cache_for_aggregation_time_dimension_specs.get(cache_key)
@@ -294,6 +308,33 @@ class MetricLookup:
 
         return self._result_cache_for_aggregation_time_dimension_specs.set_and_get(
             cache_key, intersection_result.as_frozen()
+        )
+
+    def _read_on_aggregation_time_dimension_specs(
+        self, metric_reference: MetricReference, read_on: str
+    ) -> OrderedSet[TimeDimensionSpec]:
+        """FORK: @see `get_aggregation_time_dimension_specs`. Only a simple metric is read on another time dimension."""
+        cache_key = (metric_reference.element_name, read_on)
+        result = self._result_cache_for_read_on_aggregation_time_dimension_specs.get(cache_key)
+        if result:
+            return result.value
+        metric_name = metric_reference.element_name
+        if self._manifest_object_lookup.simple_metric_name_to_input.get(metric_name) is None:
+            raise ValueError(
+                LazyFormat(
+                    "Only a simple metric is read on another time dimension",
+                    metric_name=metric_reference.element_name,
+                    read_on=read_on,
+                )
+            )
+        group_by_item_set = self.get_common_group_by_items(
+            metric_references=(metric_reference,),
+            set_filter=GroupByItemSetFilter.create(element_name_allowlist=(read_on, METRIC_TIME_ELEMENT_NAME)),
+            joins_disallowed=True,
+        )
+        spec_set = group_specs_by_type(group_by_item_set.specs)
+        return self._result_cache_for_read_on_aggregation_time_dimension_specs.set_and_get(
+            cache_key, FrozenOrderedSet(spec_set.time_dimension_specs)
         )
 
     def get_min_queryable_time_granularity(self, metric_reference: MetricReference) -> TimeGranularity:

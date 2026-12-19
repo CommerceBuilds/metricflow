@@ -1,6 +1,7 @@
 # Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import logging
 import time
@@ -320,12 +321,19 @@ class DataflowPlanBuilder:
                     metric_lookup=self._metric_lookup,
                     column_association_resolver=self._column_association_resolver,
                     metric_read_filters=query_spec.metric_read_filters,  # FORK: @see `metric_read_filter.py`
+                    metric_read_ons=query_spec.metric_read_ons,  # FORK: @see `metric_read_filter.MetricReadOn`
                 )
             elif query_spec.metric_read_filters:
                 # FORK: only the passthrough planner applies the request's filter entries on single metric reads. A
                 # request carrying them is refused here rather than planned without them.
                 raise InvalidQueryException(
                     "Metric read filters need the passthrough metric-evaluation planner: enable"
+                    " `DataflowPlanOptimization.PASSTHROUGH_METRIC_EVALUATION` on the request."
+                )
+            elif query_spec.metric_read_ons:
+                # FORK: so does a read-on entry: the depth-first planner reads every metric on its own time dimension.
+                raise InvalidQueryException(
+                    "Metric read-on entries need the passthrough metric-evaluation planner: enable"
                     " `DataflowPlanOptimization.PASSTHROUGH_METRIC_EVALUATION` on the request."
                 )
             else:
@@ -906,6 +914,7 @@ class DataflowPlanBuilder:
             filter_spec_factory=filter_spec_factory,
             additional_filter_specs=metric_spec.where_filter_specs,
             metric_read_filters=option_set.metric_read_filters,  # FORK: @see `_build_simple_metric_recipe`
+            read_on=metric_spec.read_on,  # FORK: @see `_build_simple_metric_recipe`
         )
 
         aggregated_simple_metric_input_node = self.build_aggregated_simple_metric_input(
@@ -1099,15 +1108,16 @@ class DataflowPlanBuilder:
         """FORK: the requested metric specs evaluated under their alias, not renamed to it at the end.
 
         Upstream evaluates every requested metric under its name and renames it at the end, so one metric read under
-        two output names is one evaluation renamed twice. A metric that a request's filter entry is scoped to reads
-        differently from the same metric outside the scope (@see `metric_read_filter.py`), so when it carries an alias
-        it is evaluated under that alias: a separate evaluation, whose output is already named. So is an aliased reading
-        that, renamed at the end, would be planned under a name a scope names: of a metric the request also reads
-        under a scoped output name, or of a metric whose own name is another reading's scoped output name. A reading
-        renamed at the end is then never under a scope. Empty for a request without filter entries, whose aliases are
-        all renames at the end, as upstream plans them: `m` beside `m AS x` there is one evaluation renamed twice.
+        two output names is one evaluation renamed twice. A metric that a request's filter entry or read-on entry is
+        scoped to reads differently from the same metric outside the scope (@see `metric_read_filter.py`), so when it
+        carries an alias it is evaluated under that alias: a separate evaluation, whose output is already named. So is
+        an aliased reading that, renamed at the end, would be planned under a name a scope names: of a metric the
+        request also reads under a scoped output name, or of a metric whose own name is another reading's scoped output
+        name. A reading renamed at the end is then never under a scope. Empty for a request without filter or read-on
+        entries, whose aliases are all renames at the end, as upstream plans them: `m` beside `m AS x` there is one
+        evaluation renamed twice.
         """
-        scoped = scope_names(query_spec.metric_read_filters)
+        scoped = scope_names(query_spec.metric_read_filters, query_spec.metric_read_ons)
         names_under_a_scope = scoped | frozenset(
             metric_spec.element_name
             for metric_spec in query_spec.metric_specs
@@ -1129,7 +1139,7 @@ class DataflowPlanBuilder:
         and by the metric's name otherwise. An item naming the metric without an alias means its reading without one,
         or else its only reading. A request without entries keeps its order-by specs as upstream resolved them.
         """
-        if len(query_spec.metric_read_filters) == 0:
+        if len(query_spec.metric_read_filters) == 0 and len(query_spec.metric_read_ons) == 0:
             return query_spec.order_by_specs
         evaluated_under_alias = DataflowPlanBuilder._metric_specs_evaluated_under_alias(query_spec)
         mapped: List[OrderBySpec] = []
@@ -1220,6 +1230,19 @@ class DataflowPlanBuilder:
                 nodes.append(source_node)
         return nodes
 
+    def _read_on_source_nodes(
+        self, simple_metric_input_specs: Sequence[SimpleMetricInputSpec]
+    ) -> Tuple[DataflowPlanNode, ...]:
+        """FORK: the read-on nodes on the time dimensions these inputs are read on; none for inputs read as they are.
+
+        Only they offer an input read on another time dimension (`SimpleMetricInputSpec.read_on`), and they are offered
+        only as the left side of the join, the source of the inputs. Dimensions are joined from the usual nodes.
+        """
+        read_on_names = sorted({spec.read_on for spec in simple_metric_input_specs if spec.read_on is not None})
+        return tuple(
+            node for name in read_on_names for node in self._source_node_set.read_on_source_nodes.get(name, ())
+        )
+
     def _select_source_nodes_with_linkable_specs(
         self, linkable_specs: LinkableSpecSet, source_nodes: Sequence[DataflowPlanNode]
     ) -> Sequence[DataflowPlanNode]:
@@ -1299,7 +1322,8 @@ class DataflowPlanBuilder:
             candidate_nodes_for_right_side_of_join += self._source_node_set.source_nodes_for_metric_queries
             candidate_nodes_for_left_side_of_join += self._select_source_nodes_with_simple_metric_inputs(
                 input_specs=set(simple_metric_input_specs),
-                source_nodes=self._source_node_set.source_nodes_for_metric_queries,
+                source_nodes=tuple(self._source_node_set.source_nodes_for_metric_queries)
+                + self._read_on_source_nodes(simple_metric_input_specs),  # FORK: @see `_read_on_source_nodes`
             )
             default_join_type = SqlJoinType.LEFT_OUTER
         else:
@@ -1608,16 +1632,33 @@ class DataflowPlanBuilder:
         filter_spec_factory: WhereFilterSpecFactory,
         additional_filter_specs: Sequence[WhereFilterSpec],
         metric_read_filters: Sequence[MetricReadFilter] = (),
+        read_on: Optional[str] = None,
     ) -> SimpleMetricRecipe:
         """Return the recipe required to compute the simple metric with modifications as specified by args.
 
         "child" refers to the derived metric that uses the metric specified by metric_reference in the definition.
         descendant_filter_specs includes all filter specs required to compute the metric in the query. This includes the
         filters in the query and any filter in the definition of metrics in between.
+
+        FORK: `read_on` is the time dimension of its fact the metric is read on instead of its own
+        (@see `MetricSpec.read_on`). The recipe's simple-metric input then names it as its aggregation time dimension,
+        at its grain, and every lookup of the aggregation time dimension below answers for it: the read is planned as
+        a manifest copy of the metric aggregating on that dimension would be.
         """
+        if read_on is not None and read_on != simple_metric_input.agg_time_dimension_name:
+            simple_metric_input = dataclasses.replace(
+                simple_metric_input,
+                agg_time_dimension_name=read_on,
+                agg_time_dimension_grain=self._manifest_object_lookup.model_id_to_lookup[
+                    simple_metric_input.model_id
+                ].time_dimension_name_to_grain[read_on],
+            )
+        else:
+            read_on = None
         queried_agg_time_dimension_specs = FrozenOrderedSet(queried_linkable_specs.time_dimension_specs).intersection(
             self._metric_lookup.get_aggregation_time_dimension_specs(
                 metric_reference=MetricReference(simple_metric_input.name),
+                read_on=read_on,  # FORK: @see the docstring.
             )
         )
 
@@ -1639,12 +1680,14 @@ class DataflowPlanBuilder:
         metric_filter_split = self._query_helper.split_filters_by_aggregation_time_dimension_references(
             metric_reference=simple_metric_input.metric_reference,
             filter_specs=metric_defined_filter_specs,
+            read_on=read_on,  # FORK: @see the docstring.
         )
 
         # Filters in `additional_filter_specs` are handled differently in join-to-time-spine case.
         additional_filter_split = self._query_helper.split_filters_by_aggregation_time_dimension_references(
             metric_reference=simple_metric_input.metric_reference,
             filter_specs=additional_filter_specs,
+            read_on=read_on,  # FORK: @see the docstring.
         )
 
         filters_with_only_agg_time_dimension_references = FrozenOrderedSet(
@@ -1764,6 +1807,7 @@ class DataflowPlanBuilder:
                 queried_linkable_specs=queried_linkable_specs,
                 queried_agg_time_dimension_specs=queried_agg_time_dimension_specs.as_frozen(),
                 deferred_filter_specs=deferred_filter_specs,
+                read_on=read_on,  # FORK: @see the docstring.
             )
 
         # Handle case with `join_to_timespine` set.
@@ -1818,6 +1862,7 @@ class DataflowPlanBuilder:
             queried_linkable_specs=queried_linkable_specs,
             queried_agg_time_dimension_specs=queried_agg_time_dimension_specs.as_frozen(),
             deferred_filter_specs=deferred_filter_specs,
+            read_on=read_on,  # FORK: @see the docstring.
         )
 
     def _build_input_metric_specs_for_derived_metric(
@@ -2114,8 +2159,11 @@ class DataflowPlanBuilder:
         simple_metric_input = simple_metric_recipe.simple_metric_input
         simple_metric_input_spec = SimpleMetricInputSpec(
             element_name=simple_metric_input.name,
+            read_on=simple_metric_recipe.read_on,  # FORK: the input on the time dimension it is read on.
         )
-        spec_properties = SimpleMetricInputSpecProperties.create_from_simple_metric_inputs((simple_metric_input,))
+        spec_properties = SimpleMetricInputSpecProperties.create_from_simple_metric_inputs(
+            (simple_metric_input,), read_on=simple_metric_recipe.read_on  # FORK: @see `SimpleMetricInputSpec.read_on`
+        )
 
         queried_linkable_specs = simple_metric_recipe.queried_linkable_specs
 

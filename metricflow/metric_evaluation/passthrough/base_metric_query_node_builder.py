@@ -162,6 +162,7 @@ class BaseMetricQueryNodeBuilder:
             offset_to_grain_from_metric_spec=metric_query_spec.offset_to_grain,
             query_properties=query_element.query_properties,
             scope_from_metric_spec=metric_query_spec.scope,  # FORK: @see `BaseMetricsQueryElementGroupKey`
+            read_on_from_metric_spec=metric_query_spec.read_on,  # FORK: @see `BaseMetricsQueryElementGroupKey`
         )
 
     @staticmethod
@@ -206,3 +207,5 @@ class BaseMetricsQueryElementGroupKey:
     metric_type: MetricType
     # FORK: reads apart only by scope are never one query (@see `MetricSpec.scope`).
     scope_from_metric_spec: Optional[str] = None
+    # FORK: nor are reads on different time dimensions of their fact (@see `MetricSpec.read_on`).
+    read_on_from_metric_spec: Optional[str] = None

@@ -1,0 +1,9 @@
+---
+saved_query:
+  name: daily_sales
+  description: "FORK: a saved query, with which a request names no metric, so it may carry no read-on entry."
+  query_params:
+    metrics:
+      - sales
+    group_by:
+      - TimeDimension('metric_time', 'day')

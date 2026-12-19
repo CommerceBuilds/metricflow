@@ -119,6 +119,9 @@ RECIPE_SEARCH_ID_START = 1_000_000
 # FORK: the id space `DataflowPlanBuilder._narrow_colliding_sources` resolves data sets in, apart from the recipe
 # search's.
 NARROW_SOURCES_ID_START = 2_000_000
+# FORK: the id space the read-on source nodes are built in, at engine start (@see `SourceNodeSet.read_on_source_nodes`):
+# building them moves no other node's id. At or above `RECIPE_SEARCH_ID_START`, their CTEs are named by the plan alone.
+READ_ON_SOURCES_ID_START = 3_000_000
 
 
 class SequentialIdGenerator:

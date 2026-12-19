@@ -27,7 +27,10 @@ from metricflow_semantics.query.group_by_item.group_by_item_resolver import Grou
 from metricflow_semantics.query.group_by_item.resolution_dag.dag import GroupByItemResolutionDag
 from metricflow_semantics.query.issues.issues_base import MetricFlowQueryResolutionIssueSet
 from metricflow_semantics.query.issues.parsing.string_input_parsing_issue import StringInputParsingIssue
-from metricflow_semantics.query.metric_read_filter import MetricReadFilter  # FORK: @see `parse_and_validate_query`
+from metricflow_semantics.query.metric_read_filter import (  # FORK: @see `parse_and_validate_query`
+    MetricReadFilter,
+    MetricReadOn,
+)
 from metricflow_semantics.query.query_resolution import InputToIssueSetMapping, InputToIssueSetMappingItem
 from metricflow_semantics.query.query_resolver import MetricFlowQueryResolver
 from metricflow_semantics.query.resolver_inputs.base_resolver_inputs import MetricFlowQueryResolverInput
@@ -404,6 +407,7 @@ class MetricFlowQueryParser:
         min_max_only: bool = False,
         apply_group_by: bool = True,
         metric_read_filters: Sequence[MetricReadFilter] = (),
+        metric_read_ons: Sequence[MetricReadOn] = (),
     ) -> ParseQueryResult:
         """Parse the query into spec objects, validating them in the process.
 
@@ -411,7 +415,8 @@ class MetricFlowQueryParser:
 
         FORK: `metric_read_filters` are the request's filter entries on single metric reads (@see
         `metric_read_filter.py`). Their templates are resolved here, as a derived metric's YAML input filter is, and
-        they are carried on the query spec.
+        they are carried on the query spec. `metric_read_ons` are its read-on entries (@see `MetricReadOn`), checked
+        here and carried on the query spec too.
         """
         if min_max_only and (metric_names or metrics):
             raise InvalidQueryException("Cannot use min_max_only param for queries with metrics.")
@@ -560,6 +565,7 @@ class MetricFlowQueryParser:
             min_max_only=resolver_input_for_min_max_only,
             apply_group_by=resolver_input_for_apply_group_by,
             metric_read_filters=tuple(metric_read_filters),  # FORK: @see the docstring.
+            metric_read_ons=tuple(metric_read_ons),  # FORK: @see the docstring.
         )
 
         logger.debug(

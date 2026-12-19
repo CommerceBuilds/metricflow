@@ -65,6 +65,9 @@ from metricflow_semantics.query.validation_rules.duplicate_metric import Duplica
 from metricflow_semantics.query.validation_rules.metric_read_filter_rule import (  # FORK: @see `resolve_query`
     MetricReadFilterValidationRule,
 )
+from metricflow_semantics.query.validation_rules.metric_read_on_rule import (  # FORK: @see `resolve_query`
+    MetricReadOnValidationRule,
+)
 from metricflow_semantics.query.validation_rules.metric_time_requirements import MetricTimeQueryValidationRule
 from metricflow_semantics.query.validation_rules.query_validator import PostResolutionQueryValidator
 from metricflow_semantics.query.validation_rules.unique_column_names import UniqueOutputColumnValidationRule
@@ -609,7 +612,7 @@ class MetricFlowQueryResolver:
             resolver_inputs_for_order_by_items=order_by_item_inputs,
             metric_specs=metric_specs,
             group_by_item_specs=group_by_item_specs,
-            keep_metric_alias=len(resolver_input_for_query.metric_read_filters) > 0,  # FORK: @see `_resolve_order_by`
+            keep_metric_alias=resolver_input_for_query.reads_by_entry,  # FORK: @see `_resolve_order_by`
             query_resolution_path=query_resolution_path,
         )
         order_by_specs = resolve_order_by_result.order_by_specs
@@ -689,6 +692,16 @@ class MetricFlowQueryResolver:
                 # FORK: checks the request's filter entries on single metric reads. It finds nothing to check in a
                 # request without any.
                 MetricReadFilterValidationRule(
+                    manifest_lookup=self._manifest_lookup,
+                    resolver_input_for_query=resolver_input_for_query,
+                    resolve_group_by_item_result=resolve_group_by_item_result,
+                    resolve_metric_result=resolve_metrics_result,
+                    group_by_metric_names=MetricFlowQueryResolver._group_by_metric_names(
+                        group_by_item_specs, filter_spec_lookup
+                    ),
+                ),
+                # FORK: checks the request's read-on entries. It finds nothing to check in a request without any.
+                MetricReadOnValidationRule(
                     manifest_lookup=self._manifest_lookup,
                     resolver_input_for_query=resolver_input_for_query,
                     resolve_group_by_item_result=resolve_group_by_item_result,
@@ -780,6 +793,7 @@ class MetricFlowQueryResolver:
                     metric_specs=metric_specs,
                 ),
                 metric_read_filters=resolver_input_for_query.metric_read_filters,  # FORK: @see `MetricFlowQuerySpec`
+                metric_read_ons=resolver_input_for_query.metric_read_ons,  # FORK: @see `MetricFlowQuerySpec`
             ),
             resolution_dag=resolution_dag,
             filter_spec_lookup=filter_spec_lookup,

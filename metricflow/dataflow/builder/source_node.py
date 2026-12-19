@@ -1,8 +1,10 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import List, Mapping, Sequence, Tuple
+from dataclasses import dataclass, field
+from typing import Dict, List, Mapping, Sequence, Tuple
 
+from metricflow_semantics.dag.sequential_id import READ_ON_SOURCES_ID_START, SequentialIdGenerator
 from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifestLookup
 from metricflow_semantics.query.query_parser import MetricFlowQueryParser
 from metricflow_semantics.specs.column_assoc import ColumnAssociationResolver
@@ -16,7 +18,7 @@ from metricflow.dataflow.nodes.read_sql_source import ReadSqlSourceNode
 from metricflow.dataset.convert_semantic_model import SemanticModelToDataSetConverter
 from metricflow.dataset.semantic_model_adapter import SemanticModelDataSet
 from metricflow_semantic_interfaces.references import TimeDimensionReference
-from metricflow_semantic_interfaces.type_enums import TimeGranularity
+from metricflow_semantic_interfaces.type_enums import DimensionType, TimeGranularity
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,12 @@ class SourceNodeSet:
 
     # Provides time spines that can be used to satisfy metric_time without metrics.
     time_spine_metric_time_nodes: Mapping[TimeGranularity, MetricTimeDimensionTransformNode]
+
+    # FORK: by time dimension name, a read-on node (`MetricTimeDimensionTransformNode.read_on_date`) on it for each
+    # semantic model declaring it, with a simple-metric input whose own aggregation time dimension is another. Never
+    # among `all_nodes` or any join's candidates: the recipe search offers one only as the source of a simple-metric
+    # input read on its dimension (`SimpleMetricInputSpec.read_on`), so a plan without such a read never sees one.
+    read_on_source_nodes: Mapping[str, Tuple[MetricTimeDimensionTransformNode, ...]] = field(default_factory=dict)
 
     @property
     def all_nodes(self) -> Sequence[DataflowPlanNode]:  # noqa: D102
@@ -86,6 +94,7 @@ class SourceNodeBuilder:
         """Creates a `SourceNodeSet` from SemanticModelDataSets."""
         group_by_item_source_nodes: List[DataflowPlanNode] = []
         source_nodes_for_metric_queries: List[DataflowPlanNode] = []
+        read_nodes_for_read_on: List[Tuple[ReadSqlSourceNode, SemanticModelDataSet]] = []  # FORK: @see below.
 
         lookup = self._semantic_manifest_lookup.manifest_object_lookup
         model_reference_to_simple_metric_model_lookup = {
@@ -111,13 +120,55 @@ class SourceNodeBuilder:
                         aggregation_time_dimension_reference=TimeDimensionReference(time_dimension_name),
                     )
                     source_nodes_for_metric_queries.append(metric_time_transform_node)
+                read_nodes_for_read_on.append((read_node, data_set))
 
         return SourceNodeSet(
             time_spine_metric_time_nodes=self._time_spine_metric_time_nodes,
             time_spine_read_nodes=self._time_spine_read_nodes,
             source_nodes_for_group_by_item_queries=tuple(group_by_item_source_nodes),
             source_nodes_for_metric_queries=tuple(source_nodes_for_metric_queries),
+            read_on_source_nodes=self._build_read_on_source_nodes(read_nodes_for_read_on),  # FORK
         )
+
+    def _build_read_on_source_nodes(
+        self, read_nodes: Sequence[Tuple[ReadSqlSourceNode, SemanticModelDataSet]]
+    ) -> Mapping[str, Tuple[MetricTimeDimensionTransformNode, ...]]:
+        """FORK: the read-on nodes, by time dimension name (@see `SourceNodeSet.read_on_source_nodes`).
+
+        One per (semantic model with simple-metric inputs, time dimension it declares), when some input of the model
+        aggregates on another time dimension. None for a span model, whose read binds the range's own days and which
+        is never read on another time dimension. They are built in an id space of their own, after every other node,
+        so no other node's id moves. The engine resolves their data sets at start too (`MetricFlowEngine.__init__`).
+        """
+        lookup = self._semantic_manifest_lookup.manifest_object_lookup
+        model_reference_to_simple_metric_model_lookup = {
+            model_lookup.semantic_model.reference: model_lookup for model_lookup in lookup.simple_metric_model_lookups
+        }
+        nodes_by_time_dimension: Dict[str, List[MetricTimeDimensionTransformNode]] = {}
+        with SequentialIdGenerator.id_number_space(READ_ON_SOURCES_ID_START):
+            for read_node, data_set in read_nodes:
+                simple_metric_model_lookup = model_reference_to_simple_metric_model_lookup[
+                    data_set.semantic_model_reference
+                ]
+                semantic_model = simple_metric_model_lookup.semantic_model
+                if any(dimension.validity_params is not None for dimension in semantic_model.dimensions):
+                    continue
+                own_time_dimension_names = set(
+                    simple_metric_model_lookup.aggregation_time_dimension_name_to_simple_metric_inputs.keys()
+                )
+                for dimension in semantic_model.dimensions:
+                    if dimension.type is not DimensionType.TIME:
+                        continue
+                    if own_time_dimension_names <= {dimension.name}:
+                        continue
+                    nodes_by_time_dimension.setdefault(dimension.name, []).append(
+                        MetricTimeDimensionTransformNode.create(
+                            parent_node=read_node,
+                            aggregation_time_dimension_reference=TimeDimensionReference(dimension.name),
+                            read_on_date=True,
+                        )
+                    )
+        return {name: tuple(nodes) for name, nodes in nodes_by_time_dimension.items()}
 
     def build_source_node_inputs_for_group_by_metric(
         self, group_by_metric_spec: GroupByMetricSpec

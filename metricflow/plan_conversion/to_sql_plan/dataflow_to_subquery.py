@@ -1431,7 +1431,20 @@ class DataflowNodeToSqlSubqueryVisitor(DataflowPlanNodeVisitor[SqlDataSet]):
             ]
             aggregation_time_dimension_for_measure = TimeDimensionReference(simple_metric_input.agg_time_dimension_name)
 
-            if aggregation_time_dimension_for_measure == node.aggregation_time_dimension_reference:
+            # FORK: a read-on node passes instead every input whose own aggregation time dimension is another, each
+            # read on the node's (@see `MetricTimeDimensionTransformNode.read_on_date`). Its column is its own.
+            if node.read_on_date:
+                if aggregation_time_dimension_for_measure != node.aggregation_time_dimension_reference:
+                    output_simple_metric_input_instances.append(
+                        dataclasses.replace(
+                            simple_metric_input_instance,
+                            spec=dataclasses.replace(
+                                simple_metric_input_instance.spec,
+                                read_on=node.aggregation_time_dimension_reference.element_name,
+                            ),
+                        )
+                    )
+            elif aggregation_time_dimension_for_measure == node.aggregation_time_dimension_reference:
                 output_simple_metric_input_instances.append(simple_metric_input_instance)
 
         # Find time dimension instances that refer to the same dimension as the one specified in the node.
