@@ -1114,7 +1114,8 @@ class DataflowPlanBuilder:
         an aliased reading that, renamed at the end, would be planned under a name a scope names: of a metric the
         request also reads under a scoped output name, or of a metric whose own name is another reading's scoped output
         name. A reading renamed at the end is then never under a scope. Empty for a request without filter or read-on
-        entries, which is then planned exactly as upstream plans it.
+        entries, whose aliases are all renames at the end, as upstream plans them: `m` beside `m AS x` there is one
+        evaluation renamed twice.
         """
         scoped = scope_names(query_spec.metric_read_filters, query_spec.metric_read_ons)
         names_under_a_scope = scoped | frozenset(
