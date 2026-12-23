@@ -12,6 +12,7 @@ The claims checked here, with no database (the rows are `test_span_day_map_rows.
   shift renders the unmapped read with the windows moved. Each renders with the passthrough planner alone and with
   every optimization, as the embedding service renders, and no select names a column twice.
 - A request with no read-on entry renders as it did before the map: `span_periods_sql` without a map is untouched.
+- The whole-range mapped read keeps the shape that lets PostgreSQL read it in parallel and estimate it whole.
 
 Each query runs through `MetricFlowEngine.explain` with a stub SQL client and renders Postgres SQL.
 """
@@ -29,6 +30,7 @@ from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifest
 from metricflow_semantics.query.metric_read_filter import MetricReadFilter, MetricReadOn
 from metricflow_semantics.specs.query_param_implementations import MetricParameter
 from metricflow_semantics.test_helpers.manifest_helpers import mf_load_manifest_from_yaml_directory
+from metricflow_semantics.time.time_spine_source import TimeSpineSource
 
 from metricflow.dataflow.optimizer.dataflow_optimizer_factory import DataflowPlanOptimization
 from metricflow.dataset import convert_semantic_model
@@ -40,6 +42,7 @@ from metricflow.sql.sql_select_node import SqlSelectStatementNode
 from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
 from metricflow_semantic_interfaces.parsing.dir_to_model import parse_yaml_files_to_validation_ready_semantic_manifest
 from metricflow_semantic_interfaces.parsing.objects import YamlConfigFile
+from metricflow_semantic_interfaces.type_enums.time_granularity import TimeGranularity
 from metricflow_semantic_interfaces.validations.semantic_manifest_validator import SemanticManifestValidator
 from metricflow_semantic_interfaces.validations.semantic_models import SemanticModelValidityWindowRule
 from metricflow_semantic_interfaces.validations.span_day_map import SpanDayMapError, span_day_map
@@ -367,3 +370,34 @@ def test_a_map_on_a_model_with_no_validity_window_is_refused_by_name() -> None: 
     )
     with pytest.raises(SemanticManifestValidationException, match="on a model with no validity window"):
         _validate(files)
+
+
+def test_the_whole_range_mapped_read_keeps_a_parallel_read_and_its_estimate() -> None:
+    """The whole-range read on a calendar column, as PostgreSQL reads the unmapped one: in parallel, estimated whole.
+
+    A CTE, a window function and a correlated sub-query each keep PostgreSQL from reading the spans in parallel
+    workers, and a GROUP BY in the period, or a `>` on the per-span day count, shrinks the read's estimate so a join
+    over it is planned for too few rows. On Inventory Efficiency's table by vendor and style, year to date, either
+    cost the read far more than the unmapped read. So the read is one derived table and none of those.
+    """
+    manifest = mf_load_manifest_from_yaml_directory(
+        _MANIFEST_DIRECTORY, template_mapping={"source_schema": _SOURCE_SCHEMA}
+    )
+    positions = next(model for model in manifest.semantic_models if model.name == "positions")
+    day_map = span_day_map(positions, "ly_cal_ds")
+    assert day_map is not None
+    lookup = SemanticManifestLookup(manifest)
+    validity_dims = convert_semantic_model.span_validity_dimensions(positions, lookup.manifest_object_lookup)
+    day_spine = TimeSpineSource.build_standard_time_spine_sources(manifest)[TimeGranularity.DAY]
+    saved = convert_semantic_model.SPAN_RANGE_SQL
+    convert_semantic_model.SPAN_RANGE_SQL = _SPAN_RANGE_SQL
+    try:
+        sql = convert_semantic_model.span_periods_sql(
+            "day_map.fct_positions", validity_dims, day_spine, None, None, day_map
+        )
+    finally:
+        convert_semantic_model.SPAN_RANGE_SQL = saved
+    # The read spells its SQL in capitals; its error message is in lowercase.
+    assert "WITH " not in sql and " OVER " not in sql and "LAG(" not in sql and "GROUP BY" not in sql
+    assert "EXISTS" not in sql and "LATERAL" not in sql
+    assert "WIDTH_BUCKET(" in sql and sql.endswith(", 0) <> 0")
