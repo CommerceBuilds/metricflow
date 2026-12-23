@@ -52,6 +52,7 @@ from metricflow.sql.sql_table_node import SqlTableNode
 from metricflow_semantic_interfaces.protocols.dimension import Dimension, DimensionType
 from metricflow_semantic_interfaces.protocols.entity import Entity
 from metricflow_semantic_interfaces.protocols.semantic_model import SemanticModel
+from metricflow_semantic_interfaces.validations.span_day_map import SpanDayMap  # FORK: @see `span_periods_sql`
 from metricflow_semantic_interfaces.references import (
     EntityReference,
     SemanticModelElementReference,
@@ -108,12 +109,122 @@ def span_validity_bounds(validity_dims: Sequence[Dimension]) -> Tuple[str, str]:
     return bounds["start"], bounds["end"]
 
 
+def _mapped_span_periods_sql(
+    relation_name: str,
+    validity_dims: Sequence[Dimension],
+    day_spine: TimeSpineSource,
+    period_expr: Optional[str],
+    step: Optional[str],
+    day_map: SpanDayMap,
+) -> str:
+    """FORK: `span_periods_sql` with each day `d` of the range read on the day the spine's `day_map.from_column` names.
+
+    Only the days that map to a day count, in every column of the read (`span_days`, both flags, `span_group_days`):
+    a day whose column is NULL counts in no period, and a source day no day reads counts in no span. Each row is still
+    dated by its period's first day, here its first mapped day, in the range's own days.
+
+    The mapped days (`span_days`) are numbered in order (`n`). The column rises strictly, so a span's mapped days are
+    one run of those numbers:
+      - grouped by a grain, `span_source_days` gives each source day the first mapped day reading it or a later one
+        (`n_from`) and the last reading it or an earlier one (`n_to`), and each span finds its run by two equality
+        lookups, then is expanded to the periods the run touches;
+      - the whole range is one period, so a span's mapped days are its source days inside the mapped ones, less the
+        source days between them that no day reads (`span_gaps`, none on most ranges). No join, so the database's
+        estimate of the read stays that of the spans it scans.
+    The scan of the spans is bounded by `day_map.lag`, two constants, and the exact days are clipped after it.
+
+    A column that does not rise is refused in the read: a mapped day that reads a day no later than the one before it
+    raises an error naming the column, from an expression that every row's number (by a grain) or the period's day
+    count (the whole range) evaluates.
+    """
+    assert SPAN_RANGE_SQL is not None and day_map.from_column is not None
+    range_from, range_to = SPAN_RANGE_SQL
+    start, nullable_end = span_validity_bounds(validity_dims)
+    day = day_spine.base_column
+    spine = day_spine.sql_table.sql
+    from_day = f"d.{day_map.from_column}"
+    lag_min, lag_max = day_map.lag
+    scanned = (
+        f"{start} <= {range_to} - {lag_min} AND ({nullable_end} > {range_from} - {lag_max} OR {nullable_end} IS NULL)"
+    )
+    # The message names the day, which also keeps the cast out of the database's constant folding: a constant one
+    # would raise while the statement is planned, on any column.
+    rise = (
+        f"CASE WHEN LAG({from_day}) OVER (ORDER BY d.{day}) >= {from_day}"
+        f" THEN CAST('span_day_from {day_map.from_column} does not rise with the day: ' || CAST(d.{day} AS TEXT)"
+        f" AS INTEGER) ELSE 0 END"
+    )
+    mapped_days = f"FROM {spine} d WHERE d.{day} >= {range_from} AND d.{day} <= {range_to} AND {from_day} IS NOT NULL"
+    if step:
+        period_expr = f"CAST(DATE_TRUNC('{step}', CAST(d.{day} AS TIMESTAMP)) AS DATE)"
+    if period_expr is None:
+        first = f"GREATEST({start}, p.s_first)"
+        after = f"LEAST(COALESCE({nullable_end}, p.s_last + 1), p.s_last + 1)"
+        gaps = (
+            f"CASE WHEN p.s_last - p.s_first + 1 = p.p_days THEN 0"
+            f" ELSE (SELECT COUNT(*) FROM span_gaps x WHERE x.y >= {first} AND x.y < {after}) END"
+        )
+        return (
+            f"WITH span_days AS (SELECT d.{day} AS p_day, {from_day} AS s_day, {rise} AS s_rise {mapped_days})"
+            f", span_range AS ("
+            f"SELECT MIN(p_day) AS p_first, MIN(s_day) AS s_first, MAX(s_day) AS s_last"
+            f", COUNT(*) + COALESCE(MAX(s_rise), 0) AS p_days FROM span_days)"
+            f", span_gaps AS ("
+            f"SELECT d.{day} AS y FROM {spine} d"
+            f" WHERE d.{day} >= (SELECT q.s_first FROM span_range q) AND d.{day} <= (SELECT q.s_last FROM span_range q)"
+            f" AND NOT EXISTS (SELECT 1 FROM span_days m WHERE m.s_day = d.{day}))"
+            f" SELECT span.*, sd.*"
+            f", CAST({after} - {first} - ({gaps}) AS INTEGER) AS span_days"
+            f", CASE WHEN {start} <= p.s_last AND {after} > p.s_last THEN 1 ELSE 0 END AS span_is_last"
+            f", CASE WHEN {start} <= p.s_first AND {after} > p.s_first THEN 1 ELSE 0 END AS span_is_first"
+            f", p.p_days AS span_group_days"
+            f" FROM {relation_name} span JOIN span_range p ON TRUE JOIN {spine} sd ON sd.{day} = p.p_first"
+            f" WHERE {scanned}"
+            # A span held only on source days no day reads counts in no period.
+            f" AND {after} - {first} > ({gaps})"
+        )
+    source_from = "(SELECT MIN(m.s_day) FROM span_days m)"
+    source_to = "(SELECT MAX(m.s_day) FROM span_days m)"
+    end = f"COALESCE({nullable_end}, {source_to} + 1)"
+    return (
+        f"WITH span_days AS ("
+        f"SELECT d.{day} AS p_day, {from_day} AS s_day, {period_expr} AS p_key"
+        f", ROW_NUMBER() OVER (ORDER BY d.{day}) + {rise} AS n {mapped_days})"
+        f", span_periods AS ("
+        f"SELECT p_key, MIN(p_day) AS p_first, MIN(n) AS n_first, MAX(n) AS n_last, COUNT(*) AS p_days"
+        f", ROW_NUMBER() OVER (ORDER BY MIN(n)) AS p_no FROM span_days GROUP BY p_key)"
+        f", span_source_days AS ("
+        f"SELECT r.y, r.n_from, r.n_to, pf.p_no AS p_no_from, pt.p_no AS p_no_to FROM ("
+        f"SELECT d.{day} AS y, MAX(m.n) OVER w AS n_to"
+        f", CASE WHEN m.n IS NOT NULL THEN m.n ELSE MAX(m.n) OVER w + 1 END AS n_from"
+        f" FROM {spine} d LEFT JOIN span_days m ON m.s_day = d.{day}"
+        f" WHERE d.{day} >= {source_from} AND d.{day} <= {source_to} WINDOW w AS (ORDER BY d.{day})) r"
+        f" JOIN span_periods pf ON r.n_from BETWEEN pf.n_first AND pf.n_last"
+        f" JOIN span_periods pt ON r.n_to BETWEEN pt.n_first AND pt.n_last)"
+        f" SELECT span.*, sd.*"
+        f", CAST(LEAST(hi.n_to, p.n_last) - GREATEST(lo.n_from, p.n_first) + 1 AS INTEGER) AS span_days"
+        f", CASE WHEN lo.n_from <= p.n_last AND hi.n_to >= p.n_last THEN 1 ELSE 0 END AS span_is_last"
+        f", CASE WHEN lo.n_from <= p.n_first AND hi.n_to >= p.n_first THEN 1 ELSE 0 END AS span_is_first"
+        f", p.p_days AS span_group_days"
+        f" FROM (SELECT * FROM {relation_name} span WHERE {scanned} AND {start} < {end}) span"
+        f" JOIN span_source_days lo ON lo.y = GREATEST({start}, {source_from})"
+        f" JOIN span_source_days hi ON hi.y = LEAST({end} - 1, {source_to})"
+        f" CROSS JOIN LATERAL generate_series(lo.p_no_from, hi.p_no_to) AS g(p_no)"
+        f" JOIN span_periods p ON p.p_no = g.p_no"
+        f" JOIN {spine} sd ON sd.{day} = p.p_first"
+        f" WHERE lo.n_from <= hi.n_to"
+        # The fence, as in `span_periods_sql`: no outer filter reaches into the read.
+        f" OFFSET 0"
+    )
+
+
 def span_periods_sql(
     relation_name: str,
     validity_dims: Sequence[Dimension],
     day_spine: TimeSpineSource,
     period_expr: Optional[str],
     step: Optional[str] = None,
+    day_map: Optional[SpanDayMap] = None,
 ) -> str:
     """FORK: spans read once per period of the requested grain inside the range, not once per day.
 
@@ -130,14 +241,26 @@ def span_periods_sql(
     end to the range's day after (`COALESCE(end, range_to + 1)`), which is exact because no period runs past the
     range. The range filter keeps the end's own column (`end > range_from OR end IS NULL`), so an index on it is
     still usable.
+
+    `day_map` reads the spans on other days than the range's own (@see `span_day_map.py`). A shift moves each span's
+    window onto the range's days, so everything below reads as it does unshifted, and the range filter moves the
+    range's two days instead, so an index on the window's columns is still usable. A calendar column is read by
+    `_mapped_span_periods_sql`. Without a map, the read is exactly the unmapped one.
     """
     if SPAN_RANGE_SQL is None:
         raise RuntimeError(
             "A span model (a semantic model with a validity window and simple-metric inputs) is read only inside a"
             " range: set `convert_semantic_model.SPAN_RANGE_SQL` before the engine is built."
         )
+    if day_map is not None and day_map.from_column is not None:
+        return _mapped_span_periods_sql(relation_name, validity_dims, day_spine, period_expr, step, day_map)
     range_from, range_to = SPAN_RANGE_SQL
     start, nullable_end = span_validity_bounds(validity_dims)
+    source_from, source_to, bare_start, bare_end = range_from, range_to, start, nullable_end
+    if day_map is not None:
+        assert day_map.shift_sql is not None
+        source_from, source_to = f"{range_from} - {day_map.shift_sql}", f"{range_to} - {day_map.shift_sql}"
+        start, nullable_end = f"({start} + {day_map.shift_sql})", f"({nullable_end} + {day_map.shift_sql})"
     end = f"COALESCE({nullable_end}, {range_to} + 1)"
     day = day_spine.base_column
     spine = day_spine.sql_table.sql
@@ -147,7 +270,7 @@ def span_periods_sql(
         f", CASE WHEN {start} <= p.p_first AND {end} > p.p_first THEN 1 ELSE 0 END AS span_is_first"
         f", p.p_days AS span_group_days"
     )
-    overlaps_range = f"{start} <= {range_to} AND ({nullable_end} > {range_from} OR {nullable_end} IS NULL)"
+    overlaps_range = f"{bare_start} <= {source_to} AND ({bare_end} > {source_from} OR {bare_end} IS NULL)"
     in_range = f"WHERE {overlaps_range} AND {start} < {end}"
     if step:
         # A standard grain: each span is expanded straight to its periods' first days, and joined to the

@@ -7,6 +7,11 @@ from typing import Generic, List, Sequence
 from metricflow_semantic_interfaces.protocols import SemanticManifestT, SemanticModel
 from metricflow_semantic_interfaces.references import SemanticModelReference
 from metricflow_semantic_interfaces.type_enums import EntityType
+from metricflow_semantic_interfaces.validations.span_day_map import (  # FORK: @see `_validate_span_day_maps`
+    SpanDayMapError,
+    declares_span_day_map,
+    span_day_map,
+)
 from metricflow_semantic_interfaces.validations.validator_helpers import (
     FileContext,
     SemanticManifestValidationRule,
@@ -31,7 +36,30 @@ class SemanticModelValidityWindowRule(SemanticManifestValidationRule[SemanticMan
 
         for semantic_model in semantic_manifest.semantic_models:
             issues.extend(SemanticModelValidityWindowRule._validate_semantic_model(semantic_model=semantic_model))
+            issues.extend(SemanticModelValidityWindowRule._validate_span_day_maps(semantic_model=semantic_model))
 
+        return issues
+
+    @staticmethod
+    @validate_safely(whats_being_done="checking the day maps a span model's time dimensions declare")
+    def _validate_span_day_maps(semantic_model: SemanticModel) -> Sequence[ValidationIssue]:
+        """FORK: a day map declared on a dimension (@see `span_day_map.py`) is well formed, or refused by name."""
+        issues: List[ValidationIssue] = []
+        for dimension in semantic_model.dimensions:
+            if not declares_span_day_map(dimension):
+                continue
+            try:
+                span_day_map(semantic_model, dimension.name)
+            except SpanDayMapError as error:
+                issues.append(
+                    ValidationError(
+                        context=SemanticModelContext(
+                            file_context=FileContext.from_metadata(metadata=semantic_model.metadata),
+                            semantic_model=SemanticModelReference(semantic_model_name=semantic_model.name),
+                        ),
+                        message=str(error),
+                    )
+                )
         return issues
 
     @staticmethod

@@ -19,6 +19,7 @@ from metricflow.dataset.convert_semantic_model import SemanticModelToDataSetConv
 from metricflow.dataset.semantic_model_adapter import SemanticModelDataSet
 from metricflow_semantic_interfaces.references import TimeDimensionReference
 from metricflow_semantic_interfaces.type_enums import DimensionType, TimeGranularity
+from metricflow_semantic_interfaces.validations.span_day_map import span_day_map  # FORK: for read-on nodes
 
 
 @dataclass(frozen=True)
@@ -136,9 +137,10 @@ class SourceNodeBuilder:
         """FORK: the read-on nodes, by time dimension name (@see `SourceNodeSet.read_on_source_nodes`).
 
         One per (semantic model with simple-metric inputs, time dimension it declares), when some input of the model
-        aggregates on another time dimension. None for a span model, whose read binds the range's own days and which
-        is never read on another time dimension. They are built in an id space of their own, after every other node,
-        so no other node's id moves. The engine resolves their data sets at start too (`MetricFlowEngine.__init__`).
+        aggregates on another time dimension. For a span model, only on a dimension that declares a day map: its read
+        binds the range's own days otherwise (@see `span_day_map.py`). They are built in an id space of their own,
+        after every other node, so no other node's id moves. The engine resolves their data sets at start too
+        (`MetricFlowEngine.__init__`).
         """
         lookup = self._semantic_manifest_lookup.manifest_object_lookup
         model_reference_to_simple_metric_model_lookup = {
@@ -151,8 +153,7 @@ class SourceNodeBuilder:
                     data_set.semantic_model_reference
                 ]
                 semantic_model = simple_metric_model_lookup.semantic_model
-                if any(dimension.validity_params is not None for dimension in semantic_model.dimensions):
-                    continue
+                is_span_model = any(dimension.validity_params is not None for dimension in semantic_model.dimensions)
                 own_time_dimension_names = set(
                     simple_metric_model_lookup.aggregation_time_dimension_name_to_simple_metric_inputs.keys()
                 )
@@ -160,6 +161,10 @@ class SourceNodeBuilder:
                     if dimension.type is not DimensionType.TIME:
                         continue
                     if own_time_dimension_names <= {dimension.name}:
+                        continue
+                    # FORK: a span model is read on another time dimension only on the days its day map says (@see
+                    # `span_day_map.py`); a malformed map raises here, at start, naming the model and the dimension.
+                    if is_span_model and span_day_map(semantic_model, dimension.name) is None:
                         continue
                     nodes_by_time_dimension.setdefault(dimension.name, []).append(
                         MetricTimeDimensionTransformNode.create(
