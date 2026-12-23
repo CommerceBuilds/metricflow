@@ -377,3 +377,46 @@ def test_a_column_that_does_not_rise_is_refused_by_name(
     # The same column, over a range where it rises, reads.
     engine = make_engine(_Date(2026, 4, 1), _Date(2026, 4, 30))
     assert _query(engine, metrics, grain, optimizations, read_ons)["unit_days"]
+
+
+@_OPTIMIZATIONS
+@pytest.mark.parametrize("grain", (None, "metric_time__week"), ids=("whole_range", "by_week"))
+def test_a_lag_that_does_not_hold_is_refused_by_name(
+    make_engine: Callable[[_Date, _Date], MetricFlowEngine],
+    optimizations: frozenset[DataflowPlanOptimization],
+    grain: Optional[str],
+) -> None:
+    """`ly_week_narrow_ds` declares `[364, 364]`, but after week 53 its column looks back 371 days.
+
+    The scan is bounded by the declared lag, so it would miss the spans held 365 to 371 days back and return too
+    little; the read refuses instead. Before week 53 the lag holds, and the same dimension reads what `ly_week_ds`
+    reads.
+    """
+    metrics = (MetricParameter("unit_days"),)
+    engine = make_engine(_Date(2027, 1, 3), _Date(2027, 1, 31))
+    with pytest.raises(Exception, match=r"span_day_lag \[364, 364\] of ly_week_aligned does not hold on the day"):
+        _query(engine, metrics, grain, optimizations, (MetricReadOn.create("ly_week_narrow_ds", "unit_days"),))
+    first, last = _Date(2026, 11, 1), _Date(2026, 11, 30)
+    engine = make_engine(first, last)
+    narrow = _query(engine, metrics, grain, optimizations, (MetricReadOn.create("ly_week_narrow_ds", "unit_days"),))
+    assert narrow["unit_days"] == _expected("ly_week_ds", first, last, grain, "unit_days")
+
+
+@_OPTIMIZATIONS
+@pytest.mark.parametrize("grain", (None, "metric_time__week"), ids=("whole_range", "by_week"))
+def test_source_days_off_the_spine_are_refused_by_name(
+    make_engine: Callable[[_Date, _Date], MetricFlowEngine],
+    optimizations: frozenset[DataflowPlanOptimization],
+    grain: Optional[str],
+) -> None:
+    """The spine starts on 2023-01-01, so 2023-12-20 to 2024-01-31 on last year's calendar days reads 12 it lacks.
+
+    Location `a`'s spans start on 2023-01-01, inside the source days. The read takes its source days from the spine:
+    by a grain it would drop the spans that start or end on a day it lacks, and over the whole range it would count
+    the missing days as read. It refuses both ways instead, as it does any range whose source days are not all days
+    of the spine.
+    """
+    engine = make_engine(_Date(2023, 12, 20), _Date(2024, 1, 31))
+    with pytest.raises(Exception, match="span_day_from ly_cal_aligned reads days that are not all days of the spine"):
+        read_ons = (MetricReadOn.create("ly_cal_ds", "unit_days"),)
+        _query(engine, (MetricParameter("unit_days"),), grain, optimizations, read_ons)

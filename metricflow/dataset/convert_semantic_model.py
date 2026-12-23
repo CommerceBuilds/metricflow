@@ -136,7 +136,9 @@ def _mapped_span_periods_sql(
 
     A column that does not rise is refused in the read: a mapped day that reads a day no later than the one before it
     raises an error naming the column and the day, from an expression that every row's number (by a grain) or the
-    range's first source day (the whole range) evaluates.
+    range's first source day (the whole range) evaluates. So is a mapped day that looks back outside the declared lag,
+    whose spans the bounded scan would lose, and a range whose source days are not all days of the spine, which the
+    read takes its source days from.
     """
     assert SPAN_RANGE_SQL is not None and day_map.from_column is not None
     range_from, range_to = SPAN_RANGE_SQL
@@ -155,6 +157,14 @@ def _mapped_span_periods_sql(
         f" THEN CAST('span_day_from {day_map.from_column} does not rise with the day: ' || CAST(d.{day} AS TEXT)"
         f" AS INTEGER) ELSE 0 END"
     )
+    # The declared lag bounds the scan, so a day that looks back further or less far than it says would lose spans
+    # without a word: such a day is refused, as a column that does not rise is.
+    lag_message = f"span_day_lag [{lag_min}, {lag_max}] of {day_map.from_column} does not hold on the day"
+    lag = (
+        f"CASE WHEN d.{day} - {from_day} < {lag_min} OR d.{day} - {from_day} > {lag_max}"
+        f" THEN CAST('{lag_message}: ' || CAST(d.{day} AS TEXT) AS INTEGER) ELSE 0 END"
+    )
+    spine_message = f"span_day_from {day_map.from_column} reads days that are not all days of the spine"
     mapped_days = f"FROM {spine} d WHERE d.{day} >= {range_from} AND d.{day} <= {range_to} AND {from_day} IS NOT NULL"
     if step:
         period_expr = f"CAST(DATE_TRUNC('{step}', CAST(d.{day} AS TIMESTAMP)) AS DATE)"
@@ -173,20 +183,31 @@ def _mapped_span_periods_sql(
             f"CASE WHEN {falls} THEN CAST('span_day_from {day_map.from_column} does not rise with the day, from '"
             f" || CAST(MIN(m.p_day) AS TEXT) AS INTEGER) ELSE 0 END"
         )
+        lag_guard = (
+            f"CASE WHEN MIN(m.p_day - m.s_day) < {lag_min} OR MAX(m.p_day - m.s_day) > {lag_max}"
+            f" THEN CAST('{lag_message}, from ' || CAST(MIN(m.p_day) AS TEXT) AS INTEGER) ELSE 0 END"
+        )
         range_days = (
-            f"(SELECT MIN(m.p_day) AS p_first, MIN(m.s_day) + {guard} AS s_first, MAX(m.s_day) AS s_last"
+            f"(SELECT MIN(m.p_day) AS p_first, MIN(m.s_day) + {guard} + {lag_guard} AS s_first, MAX(m.s_day) AS s_last"
             f", COUNT(*) AS p_days FROM {mapped} m)"
         )
         # The source days from the first read to the last that no day reads (`unread`, sorted; none on most ranges),
         # so a span's mapped days are its source days in range less those among them, counted by `width_bucket`.
         # A plain aggregate, so the database plans it as the one row it is, as it does the unmapped read's period: a
         # GROUP BY's estimate would shrink the read's, and a join over the read would be planned for too few rows.
+        # The source days are counted against the spine's days: one the spine lacks would be counted as read, so
+        # a range whose source days are not all days of the spine is refused, as the by-grain read refuses it.
+        off_spine = (
+            f"CASE WHEN COUNT(DISTINCT d.{day}) <> MIN(r.s_last) - MIN(r.s_first) + 1"
+            f" THEN CAST('{spine_message}, from ' || CAST(MIN(r.s_first) AS TEXT) AS INTEGER) ELSE 0 END"
+        )
         period = (
-            f"(SELECT MIN(r.p_first) AS p_first, MIN(r.s_first) AS s_first, MIN(r.s_last) AS s_last"
+            f"(SELECT MIN(r.p_first) AS p_first, MIN(r.s_first) + {off_spine} AS s_first, MIN(r.s_last) AS s_last"
             f", MIN(r.p_days) AS p_days"
-            f", COALESCE(ARRAY_AGG(d.{day} ORDER BY d.{day}) FILTER (WHERE m.s_day IS NULL), CAST('{{}}' AS DATE[]))"
-            f" AS unread"
-            f" FROM {range_days} r JOIN {spine} d ON d.{day} >= r.s_first AND d.{day} <= r.s_last"
+            f", COALESCE(ARRAY_AGG(d.{day} ORDER BY d.{day}) FILTER (WHERE d.{day} IS NOT NULL AND m.s_day IS NULL)"
+            f", CAST('{{}}' AS DATE[])) AS unread"
+            # A LEFT JOIN, so a range none of whose source days is on the spine still has its row, and is refused.
+            f" FROM {range_days} r LEFT JOIN {spine} d ON d.{day} >= r.s_first AND d.{day} <= r.s_last"
             f" LEFT JOIN {mapped} m ON m.s_day = d.{day})"
         )
         first = f"GREATEST({start}, p.s_first)"
@@ -211,10 +232,16 @@ def _mapped_span_periods_sql(
     return (
         f"WITH span_days AS ("
         f"SELECT d.{day} AS p_day, {from_day} AS s_day, {period_expr} AS p_key"
-        f", ROW_NUMBER() OVER (ORDER BY d.{day}) + {rise} AS n {mapped_days})"
+        f", ROW_NUMBER() OVER (ORDER BY d.{day}) + {rise} + {lag} AS n {mapped_days})"
+        # Every source day from the first read to the last is a day of the spine, or `span_source_days`, which
+        # takes its days from the spine, would drop the spans that start or end on one it lacks.
+        f", span_cover AS (SELECT CASE WHEN (SELECT COUNT(*) FROM {spine} x WHERE x.{day} >= q.lo AND x.{day} <= q.hi)"
+        f" <> q.hi - q.lo + 1 THEN CAST('{spine_message}, from ' || CAST(q.lo AS TEXT) AS INTEGER) ELSE 0 END"
+        f" AS off_spine FROM (SELECT MIN(s_day) AS lo, MAX(s_day) AS hi FROM span_days) q)"
         f", span_periods AS ("
         f"SELECT p_key, MIN(p_day) AS p_first, MIN(n) AS n_first, MAX(n) AS n_last, COUNT(*) AS p_days"
-        f", ROW_NUMBER() OVER (ORDER BY MIN(n)) AS p_no FROM span_days GROUP BY p_key)"
+        f", ROW_NUMBER() OVER (ORDER BY MIN(n)) + (SELECT c.off_spine FROM span_cover c) AS p_no"
+        f" FROM span_days GROUP BY p_key)"
         f", span_source_days AS ("
         f"SELECT r.y, r.n_from, r.n_to, pf.p_no AS p_no_from, pt.p_no AS p_no_to FROM ("
         f"SELECT d.{day} AS y, MAX(m.n) OVER w AS n_to"
