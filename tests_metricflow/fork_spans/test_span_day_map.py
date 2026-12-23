@@ -165,7 +165,7 @@ def test_a_read_on_a_calendar_column_renders_the_mapped_read(
     assert "span_day_from ly_week_aligned does not rise with the day" in sql
     assert "CAST(:range_to AS DATE) - 364" in sql and "CAST(:range_from AS DATE) - 371" in sql
     assert ("span_source_days" in sql) == (group_by_name is not None)
-    assert ("span_gaps" in sql) == (group_by_name is None)
+    assert ("AS unread" in sql) == (group_by_name is None)
 
 
 @_OPTIMIZATIONS
@@ -187,7 +187,7 @@ def test_a_request_without_a_read_on_reads_the_range_s_own_days(
     """No read-on entry: the read is the unmapped one, as it was before the map."""
     for group_by_name in _GRAINS:
         sql = _sql(engine, (MetricParameter("unit_days"),), [group_by_name] if group_by_name else [], optimizations)
-        assert "span_source_days" not in sql and "span_gaps" not in sql and "+ 28" not in sql
+        assert "span_source_days" not in sql and "AS unread" not in sql and "+ 28" not in sql
 
 
 @_OPTIMIZATIONS

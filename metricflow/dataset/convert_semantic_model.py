@@ -129,13 +129,14 @@ def _mapped_span_periods_sql(
         (`n_from`) and the last reading it or an earlier one (`n_to`), and each span finds its run by two equality
         lookups, then is expanded to the periods the run touches;
       - the whole range is one period, so a span's mapped days are its source days inside the mapped ones, less the
-        source days between them that no day reads (`span_gaps`, none on most ranges). No join, so the database's
-        estimate of the read stays that of the spans it scans.
+        source days between them that no day reads (`unread`, a sorted array, none on most ranges), counted per span
+        by `WIDTH_BUCKET`, in one derived table, so the database still reads the spans in parallel, as it reads them
+        unmapped.
     The scan of the spans is bounded by `day_map.lag`, two constants, and the exact days are clipped after it.
 
     A column that does not rise is refused in the read: a mapped day that reads a day no later than the one before it
-    raises an error naming the column, from an expression that every row's number (by a grain) or the period's day
-    count (the whole range) evaluates.
+    raises an error naming the column and the day, from an expression that every row's number (by a grain) or the
+    range's first source day (the whole range) evaluates.
     """
     assert SPAN_RANGE_SQL is not None and day_map.from_column is not None
     range_from, range_to = SPAN_RANGE_SQL
@@ -158,30 +159,54 @@ def _mapped_span_periods_sql(
     if step:
         period_expr = f"CAST(DATE_TRUNC('{step}', CAST(d.{day} AS TIMESTAMP)) AS DATE)"
     if period_expr is None:
+        # One derived table, no CTE, no window function, no correlated sub-query and no join per span: each of those
+        # keeps the database from reading the spans in parallel, as it reads them unmapped.
+        mapped = f"(SELECT d.{day} AS p_day, {from_day} AS s_day {mapped_days})"
+        # The rise check, as ordered aggregates over the range's mapped days: their source days in the days' order are
+        # those days sorted, none twice. It is on the first source day, which every row's day count reads, so it is
+        # never pruned.
+        falls = (
+            f"ARRAY_AGG(m.s_day ORDER BY m.p_day) <> ARRAY_AGG(m.s_day ORDER BY m.s_day)"
+            f" OR COUNT(DISTINCT m.s_day) <> COUNT(*)"
+        )
+        guard = (
+            f"CASE WHEN {falls} THEN CAST('span_day_from {day_map.from_column} does not rise with the day, from '"
+            f" || CAST(MIN(m.p_day) AS TEXT) AS INTEGER) ELSE 0 END"
+        )
+        range_days = (
+            f"(SELECT MIN(m.p_day) AS p_first, MIN(m.s_day) + {guard} AS s_first, MAX(m.s_day) AS s_last"
+            f", COUNT(*) AS p_days FROM {mapped} m)"
+        )
+        # The source days from the first read to the last that no day reads (`unread`, sorted; none on most ranges),
+        # so a span's mapped days are its source days in range less those among them, counted by `width_bucket`.
+        # A plain aggregate, so the database plans it as the one row it is, as it does the unmapped read's period: a
+        # GROUP BY's estimate would shrink the read's, and a join over the read would be planned for too few rows.
+        period = (
+            f"(SELECT MIN(r.p_first) AS p_first, MIN(r.s_first) AS s_first, MIN(r.s_last) AS s_last"
+            f", MIN(r.p_days) AS p_days"
+            f", COALESCE(ARRAY_AGG(d.{day} ORDER BY d.{day}) FILTER (WHERE m.s_day IS NULL), CAST('{{}}' AS DATE[]))"
+            f" AS unread"
+            f" FROM {range_days} r JOIN {spine} d ON d.{day} >= r.s_first AND d.{day} <= r.s_last"
+            f" LEFT JOIN {mapped} m ON m.s_day = d.{day})"
+        )
         first = f"GREATEST({start}, p.s_first)"
         after = f"LEAST(COALESCE({nullable_end}, p.s_last + 1), p.s_last + 1)"
-        gaps = (
-            f"CASE WHEN p.s_last - p.s_first + 1 = p.p_days THEN 0"
-            f" ELSE (SELECT COUNT(*) FROM span_gaps x WHERE x.y >= {first} AND x.y < {after}) END"
+        days = (
+            f"{after} - {first}"
+            f" - (WIDTH_BUCKET({after} - 1, p.unread) - WIDTH_BUCKET({first} - 1, p.unread))"
         )
         return (
-            f"WITH span_days AS (SELECT d.{day} AS p_day, {from_day} AS s_day, {rise} AS s_rise {mapped_days})"
-            f", span_range AS ("
-            f"SELECT MIN(p_day) AS p_first, MIN(s_day) AS s_first, MAX(s_day) AS s_last"
-            f", COUNT(*) + COALESCE(MAX(s_rise), 0) AS p_days FROM span_days)"
-            f", span_gaps AS ("
-            f"SELECT d.{day} AS y FROM {spine} d"
-            f" WHERE d.{day} >= (SELECT q.s_first FROM span_range q) AND d.{day} <= (SELECT q.s_last FROM span_range q)"
-            f" AND NOT EXISTS (SELECT 1 FROM span_days m WHERE m.s_day = d.{day}))"
-            f" SELECT span.*, sd.*"
-            f", CAST({after} - {first} - ({gaps}) AS INTEGER) AS span_days"
+            f"SELECT span.*, sd.*"
+            f", CAST({days} AS INTEGER) AS span_days"
             f", CASE WHEN {start} <= p.s_last AND {after} > p.s_last THEN 1 ELSE 0 END AS span_is_last"
             f", CASE WHEN {start} <= p.s_first AND {after} > p.s_first THEN 1 ELSE 0 END AS span_is_first"
             f", p.p_days AS span_group_days"
-            f" FROM {relation_name} span JOIN span_range p ON TRUE JOIN {spine} sd ON sd.{day} = p.p_first"
+            f" FROM {relation_name} span JOIN {period} p ON TRUE JOIN {spine} sd ON sd.{day} = p.p_first"
             f" WHERE {scanned}"
-            # A span held only on source days no day reads counts in no period.
-            f" AND {after} - {first} > ({gaps})"
+            # A span held only on source days no day reads counts in no period. Written as `<>`, which the database
+            # estimates to keep nearly every row (`>` on an expression, a third): the estimate of the read stays that
+            # of the spans it scans, as the unmapped read's does, and a join over it is planned for as many.
+            f" AND GREATEST({days}, 0) <> 0"
         )
     source_from = "(SELECT MIN(m.s_day) FROM span_days m)"
     source_to = "(SELECT MAX(m.s_day) FROM span_days m)"
