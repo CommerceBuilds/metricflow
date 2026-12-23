@@ -1,3 +1,4 @@
+# Modified by CommerceBuilds in the fork CommerceBuilds/metricflow; each change is marked `FORK:`.
 from __future__ import annotations
 
 import itertools
@@ -109,7 +110,8 @@ class DerivedMetricsNodeConsolidator:
 
         for consolidation_key, grouped_nodes in grouped_nodes_by_key.items():
             # Keep aliased metrics as a separate query.
-            if consolidation_key.aliased_metric_spec is not None:
+            # FORK: and a metric whose column name a different spec here also has.
+            if consolidation_key.aliased_metric_spec is not None or consolidation_key.colliding_metric_spec is not None:
                 new_nodes.update(grouped_nodes)
                 new_edges.update(*(self._subplan.source_edges(node) for node in grouped_nodes))
                 continue
@@ -131,7 +133,34 @@ class DerivedMetricsNodeConsolidator:
             aliased_metric_spec=computed_metric_spec if computed_metric_spec.alias is not None else None,
             source_nodes=self._subplan.source_nodes(node).as_frozen(),
             query_properties=node.query_properties,
+            # FORK: @see `_colliding_column_names`
+            colliding_metric_spec=(
+                computed_metric_spec
+                if self._column_name(computed_metric_spec) in self._colliding_column_names()
+                else None
+            ),
         )
+
+    @staticmethod
+    def _column_name(metric_spec: MetricSpec) -> str:
+        """FORK: the column SQL names a metric spec's value by: its alias, or else its name, never its filters."""
+        return metric_spec.alias or metric_spec.element_name
+
+    def _colliding_column_names(self) -> frozenset[str]:
+        """FORK: the column names that two DIFFERENT computed specs among the nodes to consolidate share.
+
+        Two readings of one derived metric that differ only by the requested metric they are read under (`scope`, e.g.
+        a custom metric's last year and its change, each reading `average_inventory_cost_ly_week` under its own filter
+        entries) have the same sources and query properties, so upstream's key puts them in one node. That node would
+        compute both under one column name, and its select would name the column twice (Postgres: "column reference
+        ... is ambiguous"). Each such node is kept apart instead, as an aliased metric is. Without such a pair, the
+        nodes are grouped exactly as upstream groups them.
+        """
+        specs_by_column_name: defaultdict[str, set[MetricSpec]] = defaultdict(set)
+        for node in self._nodes_to_consolidate:
+            for computed_metric_spec in node.computed_metric_specs:
+                specs_by_column_name[self._column_name(computed_metric_spec)].add(computed_metric_spec)
+        return frozenset(name for name, specs in specs_by_column_name.items() if len(specs) > 1)
 
     def _consolidate_nodes_for_non_aliased_metrics(
         self, nodes: Sequence[DerivedMetricsQueryNode], query_properties: MetricQueryPropertySet
@@ -225,3 +254,6 @@ class NodeConsolidationKey:
     aliased_metric_spec: Optional[MetricSpec]
     source_nodes: FrozenOrderedSet[MetricQueryNode]
     query_properties: MetricQueryPropertySet
+    # FORK: set only for a computed spec whose column name another, different spec among the nodes to consolidate
+    # also has (@see `DerivedMetricsNodeConsolidator._colliding_column_names`). It keeps that node apart.
+    colliding_metric_spec: Optional[MetricSpec] = None

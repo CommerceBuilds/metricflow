@@ -110,3 +110,15 @@ metric:
       conversion_measure: ticket_sales
       entity: ticket_id
       calculation: conversions
+---
+metric:
+  name: growth_gap
+  description: |
+    FORK: a derived metric over `sales_growth`, itself over a derived member, as a custom metric's change reads its
+    last year: read beside `sales_growth`, both read `sales_vs_ly` with the same sources.
+  type: DERIVED
+  type_params:
+    expr: sales_growth - sales_per_unit
+    metrics:
+      - name: sales_growth
+      - name: sales_per_unit
