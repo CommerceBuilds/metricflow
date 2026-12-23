@@ -15,7 +15,7 @@ Exactly one of the two keys says where a day `d` of the range reads:
 
 and with `span_day_from`, `span_day_lag` gives the fewest and the most days that column ever looks back from `d`, as
 `[min, max]`. The read bounds its scan of the spans by them, as two constants the database can estimate, and clips to
-the exact days after it. The embedding service (and its build) keeps them true.
+the exact days after it. A day that looks back outside them is refused by the read, naming the column.
 
 The map's dimension is dated as the model's own aggregation time dimension is: it has the same expression, because a
 span read's rows are dated by the day spine's row for their period, in this year's days.
@@ -117,13 +117,13 @@ def span_day_map(semantic_model: SemanticModel, dimension_name: str) -> Optional
             raise SpanDayMapError(f"{described} declares `{SPAN_DAY_LAG_META}` with a shift, which needs none.")
         if isinstance(shift, int) and not isinstance(shift, bool):
             return SpanDayMap(dimension_name=dimension_name, shift_sql=str(shift))
-        if isinstance(shift, str) and _BOUND_PARAMETER.match(shift):
+        if isinstance(shift, str) and _BOUND_PARAMETER.fullmatch(shift):
             return SpanDayMap(dimension_name=dimension_name, shift_sql=f"CAST({shift} AS INTEGER)")
         raise SpanDayMapError(
             f"{described} shifts by {shift!r}: a shift is an integer or one bound parameter such as"
             " `:abp_prior_period_shift_days`."
         )
-    if not isinstance(from_column, str) or not _IDENTIFIER.match(from_column):
+    if not isinstance(from_column, str) or not _IDENTIFIER.fullmatch(from_column):
         raise SpanDayMapError(
             f"{described} reads from {from_column!r}: `{SPAN_DAY_FROM_META}` is the name of a day spine column."
         )

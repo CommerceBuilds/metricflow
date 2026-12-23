@@ -277,6 +277,9 @@ def test_the_manifest_s_maps_are_valid() -> None:  # noqa: D103
         ("span_day_from: 'd.ly_cal_aligned - 1'\nspan_day_lag: [365, 366]\n", "is the name of a day spine column"),
         ("span_day_from: ly_cal_aligned\n", "declares `span_day_lag` as None"),
         ("span_day_from: ly_cal_aligned\nspan_day_lag: [366, 365]\n", "0 <= min <= max"),
+        # A trailing newline, which a pattern ending in `$` lets through: each value is matched whole.
+        ('span_day_shift: ":abp_prior_period_shift_days\\n"\n', "a shift is an integer or one bound parameter"),
+        ('span_day_from: "ly_cal_aligned\\n"\nspan_day_lag: [365, 366]\n', "is the name of a day spine column"),
         ("span_day_from: ly_cal_aligned\nspan_day_lag: [365]\n", "two integers"),
     ),
 )
