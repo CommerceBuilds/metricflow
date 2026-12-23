@@ -11,6 +11,8 @@ one requested metric (its scope), or goes onto a simple metric's own filter inst
 - A scoped reading of a metric under an alias, beside the same metric unscoped, keeps each one's derived members
   apart (`MetricSpec.scope`): it returns the rows a manifest copy of the custom metric returns, and the base's rows
   are the unfiltered ones.
+- One derived input read under two scopes with the same sources (a custom metric's last year beside its change) is
+  computed once per scope, never twice in one node under one column name (`node_consolidator.py`).
 - A requested metric scoped to itself stays apart from the same metric read as another requested metric's input
   outside the scope, in either order.
 - The duplicate-metric rule counts (name, alias) pairs in every request. Without entries, a metric beside itself
@@ -336,6 +338,48 @@ def test_a_scoped_reading_keeps_its_derived_members_apart_from_the_base(
         "east": {"ticket_id__region": "east", "sales_growth": 7 / 53, "store_growth": 12 / 28, "sales_vs_ly": 7.0},
         # west: all 49 against 55, store 9 against 5.
         "west": {"ticket_id__region": "west", "sales_growth": -6 / 55, "store_growth": 4 / 5, "sales_vs_ly": -6.0},
+    }
+
+
+@_OPTIMIZATIONS
+@pytest.mark.parametrize("aliased", (True, False), ids=("aliased", "bare"))
+def test_one_derived_input_read_under_two_scopes_is_computed_once_per_scope(
+    base_engine: MetricFlowEngine, optimizations: frozenset[DataflowPlanOptimization], aliased: bool
+) -> None:
+    """`sales_growth` and `growth_gap`, each with store entries on `sales_growth`'s inputs under its own scope.
+
+    Both read the derived member `sales_vs_ly` with the same filters, so its two readings differ only by their scope
+    and have the same sources: the passthrough consolidator kept only aliased metrics apart, and computed both in one
+    node whose select named `sales_vs_ly` twice (Postgres: "column reference ... is ambiguous", as a custom metric's
+    last year beside its change did). Each reading returns the rows it returns alone.
+    """
+    first, second = ("a", "b") if aliased else ("sales_growth", "growth_gap")
+
+    def entries(*scopes: str) -> Tuple[MetricReadFilter, ...]:
+        return tuple(
+            MetricReadFilter.create(name, [_STORE], parent="sales_growth", scope=scope)
+            for scope in scopes
+            for name in ("sales_vs_ly", "sales_ly")
+        )
+
+    def parameter(name: str, scope: str) -> MetricParameter:
+        return MetricParameter(name, alias=scope) if aliased else MetricParameter(name)
+
+    both = (parameter("sales_growth", first), parameter("growth_gap", second))
+    rows = _rows(_sql(base_engine, both, ["ticket_id__region"], optimizations, entries(first, second)))
+    alone = [
+        _rows(_sql(base_engine, (both[index],), ["ticket_id__region"], optimizations, entries(scope)))
+        for index, scope in enumerate((first, second))
+    ]
+    by_region = {row["ticket_id__region"]: row for row in rows}
+    for alone_rows in alone:
+        for row in alone_rows:
+            assert {name: by_region[row["ticket_id__region"]][name] for name in row} == row
+    # Over the store tickets: east 40 against 28, west 9 against 5. `sales_per_unit` is unfiltered: 10 and 9.8.
+    assert {region: row[first] for region, row in by_region.items()} == {"east": 12 / 28, "west": 4 / 5}
+    assert {region: row[second] for region, row in by_region.items()} == {
+        "east": pytest.approx(12 / 28 - 10),
+        "west": pytest.approx(4 / 5 - 9.8),
     }
 
 

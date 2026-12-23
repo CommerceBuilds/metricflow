@@ -20,7 +20,8 @@ and then, by the walk over every read the request makes (`request_reads`), when:
 * a read it reaches, or any read below one, is a cumulative or conversion metric, or an input read at an offset
   (`offset_window`, `offset_to_grain`): the planners read none of those on another time dimension;
 * a simple metric below a read it reaches, other than on its own aggregation time dimension, is on a span model,
-  whose read binds the range's own days;
+  whose read binds the range's own days, unless that time dimension of the span model declares a day map
+  (@see `span_day_map.py`), whose read reads the spans on the days it maps to;
 * the fact of a simple metric below a read it reaches does not declare the time dimension by that bare name;
 * that time dimension's grain is not the grain of the simple metric's own aggregation time dimension, so the grains
   the query may ask `metric_time` at would change;
@@ -52,6 +53,7 @@ from typing_extensions import override
 from metricflow_semantic_interfaces.protocols import WhereFilterIntersection
 from metricflow_semantic_interfaces.references import MetricReference
 from metricflow_semantic_interfaces.type_enums import DimensionType, MetricType
+from metricflow_semantic_interfaces.validations.span_day_map import SpanDayMapError, span_day_map
 
 if typing.TYPE_CHECKING:
     from metricflow_semantics.query.query_resolver import ResolveGroupByItemsResult, ResolveMetricsResult
@@ -266,10 +268,17 @@ class MetricReadOnValidationRule(PostResolutionQueryValidationRule):
             return None
         semantic_model = manifest_object_lookup.model_id_to_lookup[simple_metric_input.model_id].semantic_model
         if any(dimension.validity_params is not None for dimension in semantic_model.dimensions):
-            return (
-                f"{described} reaches the simple metric {metric_name!r} on the span model {semantic_model.name!r},"
-                " whose read binds the range's own days"
-            )
+            # FORK: unless the dimension declares a day map, whose read reads the spans on the days it maps to. The
+            # checks below still apply to it.
+            try:
+                mapped = span_day_map(semantic_model, time_dimension_name) is not None
+            except SpanDayMapError as error:
+                return f"{described} reaches the simple metric {metric_name!r} on a span model: {error}"
+            if not mapped:
+                return (
+                    f"{described} reaches the simple metric {metric_name!r} on the span model {semantic_model.name!r},"
+                    " whose read binds the range's own days"
+                )
         declared = [
             dimension
             for dimension in semantic_model.dimensions

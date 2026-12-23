@@ -1,0 +1,64 @@
+---
+metric:
+  name: unit_days
+  description: "FORK: a sum over the range, each span weighted by the mapped days of its period it covers."
+  type: simple
+  type_params:
+    measure: unit_days
+---
+metric:
+  name: ending_units
+  description: "FORK: a balance on each period's last mapped day."
+  type: simple
+  type_params:
+    measure:
+      name: on_hand_units
+      fill_nulls_with: 0
+  filter: "{{ Dimension('position__span_is_last') }} = 1"
+---
+metric:
+  name: beginning_units
+  description: "FORK: a balance on each period's first mapped day."
+  type: simple
+  type_params:
+    measure:
+      name: on_hand_units
+      fill_nulls_with: 0
+  filter: "{{ Dimension('position__span_is_first') }} = 1"
+---
+metric:
+  name: mapped_days
+  description: "FORK: the days of each period that map to a day, from the calendar."
+  type: simple
+  type_params:
+    measure: mapped_days
+---
+metric:
+  name: average_units
+  description: "FORK: a derived metric over two span metrics, as an average inventory is."
+  type: derived
+  type_params:
+    expr: unit_days / NULLIF(mapped_days, 0)
+    metrics:
+      - name: unit_days
+      - name: mapped_days
+---
+metric:
+  name: ending_to_average
+  description: "FORK: a derived metric over a derived one, as a turn or a GMROI is."
+  type: derived
+  type_params:
+    expr: ending_units / NULLIF(average_units, 0)
+    metrics:
+      - name: ending_units
+      - name: average_units
+---
+metric:
+  name: ending_to_average_gap
+  description: "FORK: a derived metric reading `ending_to_average`, as a comparison's change reads its basis."
+  type: derived
+  type_params:
+    expr: ending_to_average - beginning_units
+    metrics:
+      - name: ending_to_average
+      - name: beginning_units

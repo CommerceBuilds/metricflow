@@ -1,0 +1,106 @@
+---
+semantic_model:
+  name: positions
+  description: |
+    FORK: a span model whose time dimensions declare day maps (`span_day_map.py`). Each row holds a location's stock
+    over [valid_from, valid_to). `prior_ds` reads each day of the range on the day 28 days before it, `ly_week_ds` on
+    the spine's `ly_week_aligned`, `ly_cal_ds` on its `ly_cal_aligned`, and `ly_bad_ds` on `ly_bad_aligned`, a column
+    that does not rise with the day. `ly_week_narrow_ds` reads `ly_week_aligned` but declares too narrow a lag: it
+    looks back 371 days after week 53. Every one is dated as `ds` is: by the day spine, in the range's own days.
+
+  node_relation:
+    schema_name: $source_schema
+    alias: fct_positions
+
+  defaults:
+    agg_time_dimension: ds
+
+  primary_entity: position
+
+  entities:
+    - name: location
+      type: foreign
+      expr: location_id
+
+  dimensions:
+    - name: ds
+      type: time
+      type_params:
+        time_granularity: day
+    - name: prior_ds
+      type: time
+      expr: ds
+      type_params:
+        time_granularity: day
+      config:
+        meta:
+          span_day_shift: 28
+    - name: ly_week_ds
+      type: time
+      expr: ds
+      type_params:
+        time_granularity: day
+      config:
+        meta:
+          span_day_from: ly_week_aligned
+          span_day_lag: [364, 371]
+    - name: ly_cal_ds
+      type: time
+      expr: ds
+      type_params:
+        time_granularity: day
+      config:
+        meta:
+          span_day_from: ly_cal_aligned
+          span_day_lag: [365, 366]
+    - name: ly_bad_ds
+      type: time
+      expr: ds
+      type_params:
+        time_granularity: day
+      config:
+        meta:
+          span_day_from: ly_bad_aligned
+          span_day_lag: [364, 374]
+    - name: ly_week_narrow_ds
+      type: time
+      expr: ds
+      type_params:
+        time_granularity: day
+      config:
+        meta:
+          span_day_from: ly_week_aligned
+          span_day_lag: [364, 364]
+    - name: unmapped_ds
+      type: time
+      expr: ds
+      type_params:
+        time_granularity: day
+    - name: span_is_last
+      type: categorical
+    - name: span_is_first
+      type: categorical
+    - name: span_from
+      type: time
+      expr: valid_from
+      type_params:
+        time_granularity: day
+        validity_params:
+          is_start: True
+    - name: span_to
+      type: time
+      expr: valid_to
+      type_params:
+        time_granularity: day
+        validity_params:
+          is_end: True
+
+  measures:
+    - name: unit_days
+      expr: on_hand_units * span_days
+      agg: sum
+    - name: on_hand_units
+      agg: sum
+    - name: mapped_days
+      expr: span_group_days
+      agg: max

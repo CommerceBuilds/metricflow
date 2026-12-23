@@ -160,6 +160,7 @@ from metricflow_semantic_interfaces.protocols.semantic_model import SemanticMode
 from metricflow_semantic_interfaces.references import MetricReference, TimeDimensionReference
 from metricflow_semantic_interfaces.type_enums.dimension_type import DimensionType
 from metricflow_semantic_interfaces.type_enums.time_granularity import TimeGranularity
+from metricflow_semantic_interfaces.validations.span_day_map import span_day_map  # FORK: @see `_span_read_at_grain`
 from metricflow_semantic_interfaces.validations.unique_valid_name import MetricFlowReservedKeywords
 
 logger = logging.getLogger(__name__)
@@ -211,7 +212,8 @@ class DataflowPlanBuilder:
         # FORK: one span read per (semantic model, grain) in a plan, so MetricFlow's source-scan combiner can merge the
         # branches that read it (@see `_span_read_at_grain`). Emptied at the start of each `build_plan`, so no plan
         # reuses another's read nodes and their ids.
-        self._span_reads: Dict[Tuple[str, str], ReadSqlSourceNode] = {}
+        # The key is (semantic model, grain or "" for the whole range, read-on dimension or "" for the model's own).
+        self._span_reads: Dict[Tuple[str, str, str], ReadSqlSourceNode] = {}
 
     def build_plan(
         self,
@@ -2385,7 +2387,11 @@ class DataflowPlanBuilder:
           - a where-filter on the span model's time, other than the bound range itself: it would keep or drop whole
             periods by their first day;
           - a source of any other shape than the read under its metric-time transform: its rows would be filtered by
-            their period's first day too.
+            their period's first day too;
+          - a read on another time dimension of the span model (`MetricReadOn`) that declares no day map: the read
+            binds the range's own days.
+        A read on a dimension that declares a day map (@see `span_day_map.py`) reads the spans on the days it maps to,
+        at the grain or over the whole range, one read per (semantic model, grain, dimension).
         """
         from metricflow.dataset import convert_semantic_model
         from metricflow.sql.sql_select_node import SqlSelectStatementNode
@@ -2444,24 +2450,33 @@ class DataflowPlanBuilder:
                 " come only from the bound range."
             )
 
+        read_on = simple_metric_recipe.read_on
+        day_map = span_day_map(semantic_model, read_on) if read_on is not None else None
+        if read_on is not None and day_map is None:
+            raise convert_semantic_model.SpanReadError(
+                f"Span metric {metric_name!r} can't be read on {read_on!r}: that dimension of {semantic_model.name!r}"
+                " declares no day map, and the span read binds the range's own days."
+            )
         queried_agg_time_dimension_specs = simple_metric_recipe.queried_agg_time_dimension_specs
-        if not queried_agg_time_dimension_specs:
+        if not queried_agg_time_dimension_specs and day_map is None:
             return node
         grains = {spec.time_granularity for spec in queried_agg_time_dimension_specs if spec.time_granularity}
-        if len(grains) != 1:
+        if queried_agg_time_dimension_specs and len(grains) != 1:
             raise convert_semantic_model.SpanReadError(
                 f"Span metric {metric_name!r} is read at one time grain, not {sorted(g.name for g in grains)}."
             )
-        grain = grains.pop()
+        grain = grains.pop() if grains else None
         day_spine = self._source_node_builder.time_spine_sources[TimeGranularity.DAY]
         step = None
-        if grain.is_custom_granularity:
+        period_expr: Optional[str] = None
+        if grain is None:
+            pass  # The whole range, on the days the map reads.
+        elif grain.is_custom_granularity:
             columns = {c.name: c.column_name or c.name for c in day_spine.custom_granularities}
             period_expr = f"d.{columns[grain.name]}"
         else:
-            period_expr = None
             step = grain.base_granularity.value
-        key = (semantic_model.name, grain.name)
+        key = (semantic_model.name, grain.name if grain is not None else "", read_on or "")
         if key in self._span_reads:
             return node.with_new_parents((self._span_reads[key],))
         old = span_source.data_set.checked_sql_select_node
@@ -2470,7 +2485,12 @@ class DataflowPlanBuilder:
             select_columns=old.select_columns,
             from_source=SqlSelectTextNode.create(
                 convert_semantic_model.span_periods_sql(
-                    semantic_model.node_relation.relation_name, span_source.validity_dims, day_spine, period_expr, step
+                    semantic_model.node_relation.relation_name,
+                    span_source.validity_dims,
+                    day_spine,
+                    period_expr,
+                    step,
+                    day_map,
                 )
             ),
             from_source_alias=old.from_source_alias,
