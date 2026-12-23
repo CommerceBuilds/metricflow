@@ -210,9 +210,7 @@ def make_engine(  # noqa: F811
         executing_sql_client,
         f"{schema_name}.fct_positions",
         "location_id VARCHAR, valid_from DATE, valid_to DATE, on_hand_units INTEGER",
-        tuple(
-            f"'{location}', {sql_day(start)}, {sql_day(end)}, {units}" for location, start, end, units in _spans()
-        ),
+        tuple(f"'{location}', {sql_day(start)}, {sql_day(end)}, {units}" for location, start, end, units in _spans()),
     )
     _create_table(
         executing_sql_client,

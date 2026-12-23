@@ -27,8 +27,9 @@ builder and the converter all read a map through it.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Optional, Tuple
 
 from metricflow_semantic_interfaces.protocols.dimension import Dimension
 from metricflow_semantic_interfaces.protocols.semantic_model import SemanticModel
@@ -63,7 +64,7 @@ class SpanDayMap:
     lag: Tuple[int, int] = (0, 0)
 
 
-def _meta(dimension: Dimension) -> Dict[str, Any]:
+def _meta(dimension: Dimension) -> Mapping[str, object]:
     if dimension.config is None or dimension.config.meta is None:
         return {}
     return dict(dimension.config.meta)

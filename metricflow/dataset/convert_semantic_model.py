@@ -52,7 +52,6 @@ from metricflow.sql.sql_table_node import SqlTableNode
 from metricflow_semantic_interfaces.protocols.dimension import Dimension, DimensionType
 from metricflow_semantic_interfaces.protocols.entity import Entity
 from metricflow_semantic_interfaces.protocols.semantic_model import SemanticModel
-from metricflow_semantic_interfaces.validations.span_day_map import SpanDayMap  # FORK: @see `span_periods_sql`
 from metricflow_semantic_interfaces.references import (
     EntityReference,
     SemanticModelElementReference,
@@ -60,6 +59,7 @@ from metricflow_semantic_interfaces.references import (
 )
 from metricflow_semantic_interfaces.type_enums.date_part import DatePart
 from metricflow_semantic_interfaces.type_enums.time_granularity import TimeGranularity
+from metricflow_semantic_interfaces.validations.span_day_map import SpanDayMap  # FORK: @see `span_periods_sql`
 
 logger = logging.getLogger(__name__)
 
@@ -166,8 +166,8 @@ def _mapped_span_periods_sql(
         # those days sorted, none twice. It is on the first source day, which every row's day count reads, so it is
         # never pruned.
         falls = (
-            f"ARRAY_AGG(m.s_day ORDER BY m.p_day) <> ARRAY_AGG(m.s_day ORDER BY m.s_day)"
-            f" OR COUNT(DISTINCT m.s_day) <> COUNT(*)"
+            "ARRAY_AGG(m.s_day ORDER BY m.p_day) <> ARRAY_AGG(m.s_day ORDER BY m.s_day)"
+            " OR COUNT(DISTINCT m.s_day) <> COUNT(*)"
         )
         guard = (
             f"CASE WHEN {falls} THEN CAST('span_day_from {day_map.from_column} does not rise with the day, from '"
@@ -191,10 +191,7 @@ def _mapped_span_periods_sql(
         )
         first = f"GREATEST({start}, p.s_first)"
         after = f"LEAST(COALESCE({nullable_end}, p.s_last + 1), p.s_last + 1)"
-        days = (
-            f"{after} - {first}"
-            f" - (WIDTH_BUCKET({after} - 1, p.unread) - WIDTH_BUCKET({first} - 1, p.unread))"
-        )
+        days = f"{after} - {first}" f" - (WIDTH_BUCKET({after} - 1, p.unread) - WIDTH_BUCKET({first} - 1, p.unread))"
         return (
             f"SELECT span.*, sd.*"
             f", CAST({days} AS INTEGER) AS span_days"
